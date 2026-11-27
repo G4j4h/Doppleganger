@@ -1,40 +1,40 @@
-# Doppelganger
+# Doppelganger (`v2`)
 
-An Android app that clones any Android app — implemented as a clone manager.
+An OS-isolated Android app cloner & split-APK manager built with **Kotlin**, **Jetpack Compose (Material 3)**, and **Android Gradle Plugin 9**.
 
-## What it does
+## Capabilities
 
-- Lists every launchable installed app (icon, name, package, version), sorted A–Z
-- Search by app name or package
-- Create a clone profile for any app, stored in `clones.json` on the device
-- Per clone: Launch, App info, Export APK, Rename, Delete
-- Shows clone count and total APK size
+- **True OS-Level App Cloning (`Work Profile Sandbox`):** Provisions an Android Managed Work Profile (`DevicePolicyManager`) and installs untouched existing apps (`installExistingPackage`) into an isolated user profile (`/data/user/<workId>`) with completely separate accounts/storage, intact original APK signatures, and native App Bundle (split APK) support.
+- **Cross-Profile Bound AIDL Control (`API 30–37`):** Communicates across Personal and Work profiles via `addCrossProfileIntentFilter` (`FLAG_MANAGED_CAN_ACCESS_PARENT`) + `SandboxBridgeActivity` (`ICloneBridgeCallback` / `ICloneAgentService` AIDL) guarded by a custom `signature` permission (`CROSS_PROFILE_IPC`) — zero localhost sockets (compatible with Android 17 loopback restrictions) and BAL-compliant foreground clone launches.
+- **Zero-Battery Freeze & Auto-Unfreeze Shortcuts:** Freeze individual clones (`setApplicationHidden`) or **Freeze All Clones** in one tap; pin badged home-screen shortcuts that automatically unfreeze and launch your clone on tap.
+- **Split-APK Aware Exporter:** Calculates total package size across `base.apk` + `splitSourceDirs` and exports standalone apps as `.apk` or App Bundles as `.apks` archives via a scoped, read-only `ApkProvider`.
 
-## What it is not
+## Requirements & Build
 
-Version 1 is a clone manager, not a true second, isolated instance of an app
-with separate data. That would need a virtualization engine or a work profile,
-which a regular app cannot do on a non-rooted phone.
+- **JDK:** 21
+- **Android SDK:** `minSdk 30` (Android 11), `targetSdk 36`, `compileSdk 37.0`
+- **Distribution:** GitHub Releases / sideload APK (uses `BIND_DEVICE_ADMIN` + `QUERY_ALL_PACKAGES` for private sandbox management).
 
-## Build
+```powershell
+# Build debug APK
+.\gradlew.bat assembleDebug
 
-No Gradle, no Maven, no downloads. Plain Java, framework Android APIs only.
+# Run unit + Robolectric Compose UI tests
+.\gradlew.bat testDebugUnitTest
 
-```sh
-./build.sh
+# Or deploy & inspect with Android CLI
+android run
 ```
 
-`build.sh` runs: `aapt2 compile` → `aapt2 link` (against `android.jar`) →
-`javac` (JDK 17) → `d8` (classes → dex) → `zipalign` → `apksigner sign`
-with a debug keystore. It needs the Android SDK (platform android-34,
-build-tools 34.0.0) and JDK 17, with `ANDROID_HOME` set.
+### Optional 1-Tap Quiet Mode Unlock (ADB)
 
-The output is `doppelganger-debug.apk`.
+Android restricts toggling system-wide Work Profile Quiet Mode to the default launcher unless `MODIFY_QUIET_MODE` is granted:
 
-## Project layout
+```sh
+adb shell pm grant com.doppelganger.clone android.permission.MODIFY_QUIET_MODE
+```
 
-- `AndroidManifest.xml` — package `com.doppelganger.clone`, minSdk 26, targetSdk 34
-- `src/com/doppelganger/clone/` — `MainActivity`, `AppListAdapter`, `CloneStore`,
-  `CloneRecord`, `AppEntry`, `ApkProvider`
-- `res/` — layouts and strings
-- `build.sh` — the full manual build pipeline
+## Documentation
+
+- [Changelog](CHANGELOG.md)
+- [Testing Strategy & Commands](docs/testing.md)

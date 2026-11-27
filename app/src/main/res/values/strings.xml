@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Doppelganger</string>
+    <string name="sandbox_profile_name">Doppelganger</string>
+    <string name="tagline">OS-isolated Android app cloner &amp; split-APK manager</string>
+    <string name="search_hint">Search apps or package names…</string>
+    <string name="sandbox_unsupported_device">This device does not support Android Managed Profiles.</string>
+    <string name="action_export_apk">Export APK / APKS</string>
+    <string name="cannot_launch_clone">Unable to launch clone — check if Work Sandbox is paused.</string>
+</resources>

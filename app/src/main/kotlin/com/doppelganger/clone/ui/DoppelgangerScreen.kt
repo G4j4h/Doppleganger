@@ -1,0 +1,1016 @@
+package com.doppelganger.clone.ui
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.doppelganger.clone.data.AppIconCache
+import com.doppelganger.clone.model.AppFilter
+import com.doppelganger.clone.model.AppSort
+import com.doppelganger.clone.model.InstalledAppInfo
+import com.doppelganger.clone.model.SandboxState
+import com.doppelganger.clone.util.FormatUtils
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DoppelgangerScreen(
+    state: DoppelgangerUiState,
+    snackbarHostState: SnackbarHostState,
+    iconCache: AppIconCache?,
+    onSearchChange: (String) -> Unit,
+    onFilterChange: (AppFilter) -> Unit,
+    onToggleSort: () -> Unit,
+    onRefresh: () -> Unit,
+    onStartProvisioning: () -> Unit,
+    onRequestCrossProfileConsent: () -> Unit,
+    onOpenSystemWorkSettings: () -> Unit,
+    onToggleQuietMode: (Boolean) -> Unit,
+    onCloneApp: (InstalledAppInfo) -> Unit,
+    onLaunchClone: (InstalledAppInfo) -> Unit,
+    onSetCloneFrozen: (InstalledAppInfo, Boolean) -> Unit,
+    onFreezeAllClones: () -> Unit,
+    onPinShortcut: (InstalledAppInfo) -> Unit,
+    onExportApk: (InstalledAppInfo) -> Unit,
+    onOpenAppInfo: (InstalledAppInfo) -> Unit,
+    onRenameClone: (InstalledAppInfo, String) -> Unit,
+    onRemoveClone: (InstalledAppInfo) -> Unit,
+    onDestroySandbox: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var selectedSheetApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
+    var renameDialogApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
+    var deleteDialogApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
+    var showSandboxInfoDialog by rememberSaveable { mutableStateOf(false) }
+    var showDestroySandboxConfirm by rememberSaveable { mutableStateOf(false) }
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = "Doppelganger",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        val statsSubtitle = buildString {
+                            append("${state.totalClonedCount} ")
+                            append(if (state.totalClonedCount == 1) "clone" else "clones")
+                            if (state.frozenClonedCount > 0) {
+                                append(" (${state.frozenClonedCount} frozen)")
+                            }
+                            append(" • ${state.totalInstalledCount} apps")
+                        }
+                        Text(
+                            text = statsSubtitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                actions = {
+                    TextButton(
+                        onClick = onRefresh,
+                        modifier = Modifier.testTag("refresh_button")
+                    ) {
+                        Text("Refresh")
+                    }
+                    TextButton(
+                        onClick = { showSandboxInfoDialog = true },
+                        modifier = Modifier.testTag("sandbox_settings_button")
+                    ) {
+                        Text("Sandbox")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                ),
+            )
+        },
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .consumeWindowInsets(innerPadding)
+                .imePadding()
+                .testTag("app_lazy_list"),
+            contentPadding = PaddingValues(
+                top = innerPadding.calculateTopPadding() + 8.dp,
+                bottom = innerPadding.calculateBottomPadding() + 24.dp,
+                start = 16.dp,
+                end = 16.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (state.isBusy) {
+                item(key = "busy_bar") {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+
+            item(key = "sandbox_banner") {
+                SandboxStatusCard(
+                    sandboxState = state.sandboxState,
+                    activeCloneCount = state.totalClonedCount - state.frozenClonedCount,
+                    onStartProvisioning = onStartProvisioning,
+                    onRequestConsent = onRequestCrossProfileConsent,
+                    onToggleQuietMode = onToggleQuietMode,
+                    onOpenSystemWorkSettings = onOpenSystemWorkSettings,
+                    onFreezeAll = onFreezeAllClones,
+                )
+            }
+
+            item(key = "search_and_filters") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = state.searchQuery,
+                        onValueChange = onSearchChange,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("search_input"),
+                        placeholder = { Text("Search apps or package names…") },
+                        singleLine = true,
+                        trailingIcon = {
+                            if (state.searchQuery.isNotEmpty()) {
+                                TextButton(onClick = { onSearchChange("") }) {
+                                    Text("Clear")
+                                }
+                            }
+                        },
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AppFilter.entries.forEach { filter ->
+                            val label = when (filter) {
+                                AppFilter.ALL -> "All"
+                                AppFilter.CLONED -> "Cloned (${state.totalClonedCount})"
+                                AppFilter.FROZEN -> "Frozen (${state.frozenClonedCount})"
+                                AppFilter.USER -> "User"
+                                AppFilter.SYSTEM -> "System"
+                            }
+                            FilterChip(
+                                selected = state.selectedFilter == filter,
+                                onClick = { onFilterChange(filter) },
+                                label = { Text(label) },
+                            )
+                        }
+                        AssistChip(
+                            onClick = onToggleSort,
+                            label = {
+                                Text(
+                                    when (state.selectedSort) {
+                                        AppSort.NAME_ASC -> "Sort: A–Z"
+                                        AppSort.SIZE_DESC -> "Sort: Size"
+                                    }
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+
+            if (state.isLoading) {
+                item(key = "loading_state") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 48.dp)
+                            .testTag("loading_indicator"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator()
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = "Scanning installed & sandboxed apps…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            } else {
+                if (state.clonedApps.isNotEmpty()) {
+                    item(key = "header_clones") {
+                        SectionHeader(
+                            title = "ISOLATED CLONES",
+                            trailing = FormatUtils.formatBytes(state.totalClonedBytes),
+                        )
+                    }
+                    items(
+                        items = state.clonedApps,
+                        key = { "clone_${it.packageName}" },
+                    ) { app ->
+                        CloneAppCard(
+                            app = app,
+                            iconCache = iconCache,
+                            onCardClick = { selectedSheetApp = app },
+                            onLaunch = { onLaunchClone(app) },
+                            onToggleFreeze = { onSetCloneFrozen(app, !app.isFrozenInSandbox) },
+                        )
+                    }
+                }
+
+                if (state.availableApps.isNotEmpty()) {
+                    item(key = "header_all_apps") {
+                        SectionHeader(
+                            title = "INSTALLED APPS",
+                            trailing = "${state.availableApps.size} shown",
+                        )
+                    }
+                    items(
+                        items = state.availableApps,
+                        key = { "app_${it.packageName}" },
+                    ) { app ->
+                        InstalledAppRow(
+                            app = app,
+                            iconCache = iconCache,
+                            canCloneNow = state.sandboxState is SandboxState.Provisioned &&
+                                !state.sandboxState.isQuietModeEnabled,
+                            onRowClick = { selectedSheetApp = app },
+                            onCloneClick = { onCloneApp(app) },
+                        )
+                    }
+                }
+
+                if (state.clonedApps.isEmpty() && state.availableApps.isEmpty()) {
+                    item(key = "empty_state") {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp)
+                                .testTag("empty_state_card"),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            ),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    text = "No matching apps found",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "Try clearing your search query or switching filter chips.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    selectedSheetApp?.let { app ->
+        ModalBottomSheet(
+            onDismissRequest = { selectedSheetApp = null },
+        ) {
+            AppActionsBottomSheet(
+                app = app,
+                sandboxState = state.sandboxState,
+                onLaunchClone = {
+                    selectedSheetApp = null
+                    onLaunchClone(app)
+                },
+                onToggleFreeze = {
+                    selectedSheetApp = null
+                    onSetCloneFrozen(app, !app.isFrozenInSandbox)
+                },
+                onPinShortcut = {
+                    selectedSheetApp = null
+                    onPinShortcut(app)
+                },
+                onCloneNow = {
+                    selectedSheetApp = null
+                    onCloneApp(app)
+                },
+                onExportApk = {
+                    selectedSheetApp = null
+                    onExportApk(app)
+                },
+                onOpenAppInfo = {
+                    selectedSheetApp = null
+                    onOpenAppInfo(app)
+                },
+                onRenameClone = {
+                    selectedSheetApp = null
+                    renameDialogApp = app
+                },
+                onRemoveClone = {
+                    selectedSheetApp = null
+                    deleteDialogApp = app
+                },
+            )
+        }
+    }
+
+    renameDialogApp?.let { app ->
+        var text by remember(app.packageName) { mutableStateOf(app.displayCloneName) }
+        AlertDialog(
+            onDismissRequest = { renameDialogApp = null },
+            title = { Text("Rename Clone") },
+            text = {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    singleLine = true,
+                    label = { Text("Display label") },
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val updated = text.trim()
+                        if (updated.isNotEmpty()) {
+                            onRenameClone(app, updated)
+                        }
+                        renameDialogApp = null
+                    }
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameDialogApp = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    deleteDialogApp?.let { app ->
+        AlertDialog(
+            onDismissRequest = { deleteDialogApp = null },
+            title = { Text("Remove Clone?") },
+            text = {
+                Text(
+                    "This removes ${app.displayCloneName} and its isolated data from the Work Sandbox. Your personal ${app.label} app is untouched."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRemoveClone(app)
+                        deleteDialogApp = null
+                    }
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteDialogApp = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (showSandboxInfoDialog) {
+        SandboxInfoDialog(
+            sandboxState = state.sandboxState,
+            onDismiss = { showSandboxInfoDialog = false },
+            onRequestDestroySandbox = {
+                showSandboxInfoDialog = false
+                showDestroySandboxConfirm = true
+            },
+        )
+    }
+
+    if (showDestroySandboxConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDestroySandboxConfirm = false },
+            title = { Text("Destroy Work Sandbox?") },
+            text = {
+                Text(
+                    "This permanently wipes the Doppelganger Work Profile and all cloned app accounts/data inside it. Personal apps are not affected."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDestroySandboxConfirm = false
+                        onDestroySandbox()
+                    }
+                ) {
+                    Text("Destroy Sandbox")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDestroySandboxConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SandboxStatusCard(
+    sandboxState: SandboxState,
+    activeCloneCount: Int,
+    onStartProvisioning: () -> Unit,
+    onRequestConsent: () -> Unit,
+    onToggleQuietMode: (Boolean) -> Unit,
+    onOpenSystemWorkSettings: () -> Unit,
+    onFreezeAll: () -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("sandbox_status_card"),
+        colors = CardDefaults.cardColors(
+            containerColor = when (sandboxState) {
+                is SandboxState.Provisioned -> MaterialTheme.colorScheme.primaryContainer
+                else -> MaterialTheme.colorScheme.secondaryContainer
+            }
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when (sandboxState) {
+                SandboxState.Checking -> {
+                    Text(
+                        text = "Checking OS Work Sandbox…",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+
+                SandboxState.NotProvisioned -> {
+                    Text(
+                        text = "Work Sandbox Not Set Up",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Create an OS-native Android Work Profile to run true, hardware-isolated second copies of your apps with separate data & intact signatures.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Button(
+                        onClick = onStartProvisioning,
+                        modifier = Modifier.testTag("provision_sandbox_button"),
+                    ) {
+                        Text("Create Work Sandbox")
+                    }
+                }
+
+                is SandboxState.NeedsCrossProfileConsent -> {
+                    Text(
+                        text = "Connect Work Sandbox",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Your Work Sandbox is created! Allow Doppelganger to communicate across profiles so you can 1-tap clone, launch, and freeze apps.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Button(
+                        onClick = onRequestConsent,
+                        modifier = Modifier.testTag("connect_sandbox_button"),
+                    ) {
+                        Text("Allow Cross-Profile Control")
+                    }
+                }
+
+                is SandboxState.Provisioned -> {
+                    val statusTitle = when {
+                        sandboxState.isQuietModeEnabled -> "Work Sandbox Paused (Quiet Mode)"
+                        sandboxState.isConnected -> "Work Sandbox Active"
+                        else -> "Work Sandbox Ready (Connecting…)"
+                    }
+                    Text(
+                        text = statusTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = if (sandboxState.isQuietModeEnabled) {
+                            "All cloned apps are suspended at the OS level (0% background CPU & battery)."
+                        } else {
+                            "Isolated Android profile active • Original APK signatures preserved • Split APKs supported."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (sandboxState.isQuietModeEnabled) {
+                            Button(
+                                onClick = {
+                                    if (sandboxState.canToggleQuietMode) onToggleQuietMode(false)
+                                    else onOpenSystemWorkSettings()
+                                }
+                            ) {
+                                Text("Resume Sandbox")
+                            }
+                        } else {
+                            if (activeCloneCount > 0) {
+                                FilledTonalButton(onClick = onFreezeAll) {
+                                    Text("Freeze All ($activeCloneCount)")
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    if (sandboxState.canToggleQuietMode) onToggleQuietMode(true)
+                                    else onOpenSystemWorkSettings()
+                                }
+                            ) {
+                                Text(if (sandboxState.canToggleQuietMode) "Quiet Mode" else "Work Settings")
+                            }
+                        }
+                    }
+                }
+
+                SandboxState.ForeignWorkProfileExists -> {
+                    Text(
+                        text = "Existing Work Profile Detected",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Another app or organization already owns this device's single Work Profile slot. Split-APK export & app inspection remain available.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+
+                is SandboxState.NotSupported -> {
+                    Text(
+                        text = "Sandbox Unavailable",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = sandboxState.reason,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String, trailing: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Text(
+            text = trailing,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun CloneAppCard(
+    app: InstalledAppInfo,
+    iconCache: AppIconCache?,
+    onCardClick: () -> Unit,
+    onLaunch: () -> Unit,
+    onToggleFreeze: () -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onCardClick)
+            .testTag("clone_card_${app.packageName}"),
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AppIconView(packageName = app.packageName, label = app.label, iconCache = iconCache, badged = true)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = app.displayCloneName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    StatusPill(
+                        text = if (app.isFrozenInSandbox) "FROZEN" else "ACTIVE",
+                        isFrozen = app.isFrozenInSandbox,
+                    )
+                }
+                val metaText = buildString {
+                    append(app.packageName)
+                    if (app.totalApkBytes > 0L) {
+                        append(" • ${FormatUtils.formatBytes(app.totalApkBytes)}")
+                    }
+                    if (app.splitCount > 0) {
+                        append(" (${app.splitCount} splits)")
+                    }
+                }
+                Text(
+                    text = metaText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            OutlinedButton(
+                onClick = onToggleFreeze,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Text(if (app.isFrozenInSandbox) "Unfreeze" else "Freeze")
+            }
+            Spacer(Modifier.width(6.dp))
+            Button(
+                onClick = onLaunch,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text("Launch")
+            }
+        }
+    }
+}
+
+@Composable
+private fun InstalledAppRow(
+    app: InstalledAppInfo,
+    iconCache: AppIconCache?,
+    canCloneNow: Boolean,
+    onRowClick: () -> Unit,
+    onCloneClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onRowClick)
+            .testTag("app_row_${app.packageName}"),
+        tonalElevation = 1.dp,
+        shape = RoundedCornerShape(12.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AppIconView(packageName = app.packageName, label = app.label, iconCache = iconCache, badged = false)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = app.label,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val subtitle = buildString {
+                    append(app.packageName)
+                    if (app.versionName.isNotBlank()) append(" • v${app.versionName}")
+                    if (app.totalApkBytes > 0L) append(" • ${FormatUtils.formatBytes(app.totalApkBytes)}")
+                    if (app.splitCount > 0) append(" • +${app.splitCount} splits")
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            if (app.isClonedInSandbox) {
+                StatusPill(text = "Cloned ✓", isFrozen = false)
+            } else {
+                FilledTonalButton(
+                    onClick = onCloneClick,
+                    enabled = canCloneNow,
+                ) {
+                    Text("Clone")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusPill(text: String, isFrozen: Boolean) {
+    val bg = if (isFrozen) {
+        MaterialTheme.colorScheme.tertiaryContainer
+    } else {
+        MaterialTheme.colorScheme.primaryContainer
+    }
+    val fg = if (isFrozen) {
+        MaterialTheme.colorScheme.onTertiaryContainer
+    } else {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    }
+    Surface(
+        color = bg,
+        contentColor = fg,
+        shape = RoundedCornerShape(6.dp),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+private fun AppIconView(
+    packageName: String,
+    label: String,
+    iconCache: AppIconCache?,
+    badged: Boolean,
+) {
+    val bitmap by produceState<ImageBitmap?>(
+        initialValue = iconCache?.getCached(packageName),
+        key1 = packageName,
+        key2 = iconCache,
+    ) {
+        if (value == null && iconCache != null) {
+            value = iconCache.loadIcon(packageName)
+        }
+    }
+
+    Box(modifier = Modifier.size(46.dp)) {
+        val currentBitmap = bitmap
+        if (currentBitmap != null) {
+            Image(
+                bitmap = currentBitmap,
+                contentDescription = label,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(10.dp)),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.secondaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label.take(1).uppercase(),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+        }
+
+        if (badged) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "2",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppActionsBottomSheet(
+    app: InstalledAppInfo,
+    sandboxState: SandboxState,
+    onLaunchClone: () -> Unit,
+    onToggleFreeze: () -> Unit,
+    onPinShortcut: () -> Unit,
+    onCloneNow: () -> Unit,
+    onExportApk: () -> Unit,
+    onOpenAppInfo: () -> Unit,
+    onRenameClone: () -> Unit,
+    onRemoveClone: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(bottom = 24.dp),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+            Text(
+                text = if (app.isClonedInSandbox) app.displayCloneName else app.label,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = buildString {
+                    append(app.packageName)
+                    if (app.versionName.isNotBlank()) append(" • v${app.versionName}")
+                    if (app.totalApkBytes > 0L) append(" • ${FormatUtils.formatBytes(app.totalApkBytes)}")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        HorizontalDivider()
+
+        if (app.isClonedInSandbox) {
+            ListItem(
+                headlineContent = { Text("Launch Isolated Clone") },
+                supportingContent = { Text("Opens inside Work Sandbox (auto-unfreezes if frozen)") },
+                modifier = Modifier.clickable(onClick = onLaunchClone),
+            )
+            ListItem(
+                headlineContent = { Text(if (app.isFrozenInSandbox) "Unfreeze Clone" else "Freeze Clone") },
+                supportingContent = { Text("Suspends background processes & notifications for 0% battery drain") },
+                modifier = Modifier.clickable(onClick = onToggleFreeze),
+            )
+            ListItem(
+                headlineContent = { Text("Pin Home Screen Shortcut") },
+                supportingContent = { Text("Creates a badged launcher shortcut with auto-unfreeze") },
+                modifier = Modifier.clickable(onClick = onPinShortcut),
+            )
+            ListItem(
+                headlineContent = { Text("Rename Clone") },
+                supportingContent = { Text("Customize display name in Doppelganger & shortcuts") },
+                modifier = Modifier.clickable(onClick = onRenameClone),
+            )
+        } else if (sandboxState is SandboxState.Provisioned) {
+            ListItem(
+                headlineContent = { Text("Clone into Work Sandbox") },
+                supportingContent = { Text("Installs isolated copy with separate storage & accounts") },
+                modifier = Modifier.clickable(onClick = onCloneNow),
+            )
+        }
+
+        if (app.isInstalledInPersonal) {
+            val exportTitle = if (app.splitCount > 0) {
+                "Export Split Bundle (.apks — base + ${app.splitCount} splits)"
+            } else {
+                "Export Standalone APK (.apk)"
+            }
+            ListItem(
+                headlineContent = { Text(exportTitle) },
+                supportingContent = { Text("Extracts & shares package archive in the background") },
+                modifier = Modifier.clickable(onClick = onExportApk),
+            )
+        }
+
+        ListItem(
+            headlineContent = { Text(if (app.isClonedInSandbox) "Clone App Info" else "System App Info") },
+            supportingContent = { Text("Inspect permissions, storage, and system details") },
+            modifier = Modifier.clickable(onClick = onOpenAppInfo),
+        )
+
+        if (app.isClonedInSandbox) {
+            ListItem(
+                headlineContent = {
+                    Text("Remove Clone", color = MaterialTheme.colorScheme.error)
+                },
+                supportingContent = { Text("Uninstalls or hides the sandboxed copy without touching personal app") },
+                modifier = Modifier.clickable(onClick = onRemoveClone),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SandboxInfoDialog(
+    sandboxState: SandboxState,
+    onDismiss: () -> Unit,
+    onRequestDestroySandbox: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Doppelganger v2 Sandbox") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Doppelganger uses Android's hardware-backed Managed Work Profile to run isolated second instances of apps with separate /data/user storage, intact APK signatures, and split-APK support."
+                )
+                Text(
+                    "Power Tip (Optional 1-tap Quiet Mode):\nadb shell pm grant com.doppelganger.clone android.permission.MODIFY_QUIET_MODE",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (sandboxState is SandboxState.Provisioned && !sandboxState.isQuietModeEnabled) {
+                    HorizontalDivider()
+                    TextButton(onClick = onRequestDestroySandbox) {
+                        Text(
+                            "Destroy Work Sandbox…",
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        },
+    )
+}

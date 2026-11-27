@@ -1,0 +1,235 @@
+package com.doppelganger.clone.ui
+
+import android.content.Intent
+import android.os.Process
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import com.doppelganger.clone.data.AppCatalogDataSource
+import com.doppelganger.clone.data.FileCloneMetadataStore
+import com.doppelganger.clone.model.InstalledAppInfo
+import com.doppelganger.clone.model.SandboxState
+import com.doppelganger.clone.sandbox.CloneSandboxManager
+import com.doppelganger.clone.sandbox.SandboxPackageState
+import com.doppelganger.clone.ui.theme.DoppelgangerTheme
+import java.nio.file.Files
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w412dp-h915dp")
+class DoppelgangerScreenTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private lateinit var tempDir: java.io.File
+    private lateinit var fakeSandbox: FakeSandboxManager
+    private lateinit var fakeCatalog: FakeCatalogDataSource
+    private lateinit var viewModel: DoppelgangerViewModel
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Before
+    fun setUp() {
+        tempDir = Files.createTempDirectory("doppelganger_ui_test").toFile()
+        fakeSandbox = FakeSandboxManager()
+        val metadataStore = FileCloneMetadataStore(tempDir, UnconfinedTestDispatcher())
+        fakeCatalog = FakeCatalogDataSource(fakeSandbox, metadataStore)
+        viewModel = DoppelgangerViewModel(fakeCatalog, metadataStore, fakeSandbox)
+    }
+
+    @After
+    fun tearDown() {
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun `shows setup sandbox banner when not provisioned and supports cloning once provisioned`() {
+        composeRule.setContent {
+            val state by viewModel.uiState.collectAsState()
+            DoppelgangerTheme {
+                DoppelgangerScreen(
+                    state = state,
+                    snackbarHostState = remember { SnackbarHostState() },
+                    iconCache = null,
+                    onSearchChange = viewModel::onSearchQueryChange,
+                    onFilterChange = viewModel::onFilterChange,
+                    onToggleSort = viewModel::onToggleSort,
+                    onRefresh = viewModel::refresh,
+                    onStartProvisioning = {
+                        fakeSandbox.isProvisioned = true
+                        viewModel.refresh()
+                    },
+                    onRequestCrossProfileConsent = {},
+                    onOpenSystemWorkSettings = {},
+                    onToggleQuietMode = viewModel::toggleQuietMode,
+                    onCloneApp = viewModel::cloneApp,
+                    onLaunchClone = viewModel::launchClone,
+                    onSetCloneFrozen = viewModel::setCloneFrozen,
+                    onFreezeAllClones = viewModel::freezeAllClones,
+                    onPinShortcut = {},
+                    onExportApk = {},
+                    onOpenAppInfo = viewModel::openAppDetails,
+                    onRenameClone = viewModel::renameClone,
+                    onRemoveClone = viewModel::removeClone,
+                    onDestroySandbox = viewModel::destroySandbox,
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Create Work Sandbox").assertIsDisplayed()
+        composeRule.onNodeWithTag("provision_sandbox_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Work Sandbox Active").assertIsDisplayed()
+
+        // Clone Telegram
+        composeRule.onNodeWithText("Clone").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Telegram (Clone)").assertIsDisplayed()
+        composeRule.onNodeWithText("ACTIVE").assertIsDisplayed()
+
+        // Freeze clone
+        composeRule.onNodeWithText("Freeze").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("FROZEN").assertIsDisplayed()
+
+        // Tapping clone card opens full action sheet (fixes v1 unreachable menu bug!)
+        composeRule.onNodeWithTag("clone_card_org.telegram.messenger").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Pin Home Screen Shortcut").assertIsDisplayed()
+        composeRule.onNodeWithText("Rename Clone").assertIsDisplayed()
+    }
+
+    @Test
+    fun `displays empty state when search has no matches`() {
+        composeRule.setContent {
+            val state by viewModel.uiState.collectAsState()
+            DoppelgangerTheme {
+                DoppelgangerScreen(
+                    state = state,
+                    snackbarHostState = remember { SnackbarHostState() },
+                    iconCache = null,
+                    onSearchChange = viewModel::onSearchQueryChange,
+                    onFilterChange = viewModel::onFilterChange,
+                    onToggleSort = viewModel::onToggleSort,
+                    onRefresh = viewModel::refresh,
+                    onStartProvisioning = {},
+                    onRequestCrossProfileConsent = {},
+                    onOpenSystemWorkSettings = {},
+                    onToggleQuietMode = {},
+                    onCloneApp = {},
+                    onLaunchClone = {},
+                    onSetCloneFrozen = { _, _ -> },
+                    onFreezeAllClones = {},
+                    onPinShortcut = {},
+                    onExportApk = {},
+                    onOpenAppInfo = {},
+                    onRenameClone = { _, _ -> },
+                    onRemoveClone = {},
+                    onDestroySandbox = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("search_input").performTextInput("zzzz_nonexistent_pkg")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("empty_state_card").assertIsDisplayed()
+    }
+}
+
+private class FakeSandboxManager : CloneSandboxManager {
+    var isProvisioned: Boolean = false
+    val cloned = linkedMapOf<String, SandboxPackageState>()
+
+    override suspend fun detectState(): SandboxState {
+        return if (isProvisioned) {
+            SandboxState.Provisioned(
+                workUser = Process.myUserHandle(),
+                isConnected = true,
+                isQuietModeEnabled = false,
+                canToggleQuietMode = true,
+            )
+        } else {
+            SandboxState.NotProvisioned
+        }
+    }
+
+    override fun createProvisioningIntent(): Intent? = Intent("test.PROVISION")
+    override fun createCrossProfileConsentIntent(): Intent? = null
+    override suspend fun listSandboxPackages(): Map<String, SandboxPackageState> = cloned.toMap()
+
+    override suspend fun clonePackage(packageName: String): Boolean {
+        cloned[packageName] = SandboxPackageState(
+            packageName = packageName,
+            label = "Telegram",
+            versionName = "11.0",
+            isFrozen = false,
+            isSystemApp = false,
+        )
+        return true
+    }
+
+    override suspend fun launchPackage(packageName: String, autoUnfreeze: Boolean): Boolean = true
+
+    override suspend fun setPackageFrozen(packageName: String, frozen: Boolean): Boolean {
+        val cur = cloned[packageName] ?: return false
+        cloned[packageName] = cur.copy(isFrozen = frozen)
+        return true
+    }
+
+    override suspend fun freezePackages(packageNames: List<String>): Int {
+        packageNames.forEach { setPackageFrozen(it, true) }
+        return packageNames.size
+    }
+
+    override suspend fun removeClone(packageName: String): Boolean = cloned.remove(packageName) != null
+    override suspend fun openWorkAppDetails(packageName: String): Boolean = true
+    override suspend fun requestQuietMode(enabled: Boolean): Boolean = true
+    override suspend fun destroySandbox(): Boolean {
+        cloned.clear()
+        isProvisioned = false
+        return true
+    }
+    override fun disconnect() {}
+}
+
+private class FakeCatalogDataSource(
+    private val sandbox: FakeSandboxManager,
+    private val store: FileCloneMetadataStore,
+) : AppCatalogDataSource {
+    override suspend fun loadCatalog(sandboxState: SandboxState): List<InstalledAppInfo> {
+        val meta = store.loadAll()
+        val tgClone = sandbox.cloned["org.telegram.messenger"]
+        return listOf(
+            InstalledAppInfo(
+                packageName = "org.telegram.messenger",
+                label = "Telegram",
+                versionName = "11.0.0",
+                totalApkBytes = 68L * 1024L * 1024L,
+                splitCount = 2,
+                isSystemApp = false,
+                isInstalledInPersonal = true,
+                isClonedInSandbox = tgClone != null,
+                isFrozenInSandbox = tgClone?.isFrozen == true,
+                customCloneLabel = meta["org.telegram.messenger"]?.customLabel,
+                cloneCreatedEpochMs = meta["org.telegram.messenger"]?.createdEpochMs,
+            )
+        )
+    }
+}
