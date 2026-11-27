@@ -128,7 +128,73 @@ class AndroidSandboxController(
         }
 
     override suspend fun clonePackage(packageName: String): Boolean =
-        withAgent(false) { it.clonePackage(packageName) }
+        withAgent(false) { service ->
+            val appInfo = runCatching {
+                appContext.packageManager.getApplicationInfo(packageName, 0)
+            }.getOrNull()
+
+            // System apps can be enabled directly without streaming APKs
+            val isSystem = appInfo != null &&
+                (appInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+            if (isSystem && service.clonePackage(packageName)) {
+                return@withAgent true
+            }
+
+            // Stream base.apk + all split APKs into Work Profile PackageInstaller.Session
+            // (works for all user-installed Play Store / sideloaded apps on BYOD Work Profiles)
+            if (appInfo != null) {
+                val apkFiles = buildList {
+                    appInfo.sourceDir?.let { java.io.File(it) }?.takeIf { it.isFile }?.let { add(it) }
+                    appInfo.splitSourceDirs?.forEach { splitPath ->
+                        java.io.File(splitPath).takeIf { it.isFile }?.let { add(it) }
+                    }
+                }
+                if (apkFiles.isNotEmpty()) {
+                    val fds = ArrayList<android.os.ParcelFileDescriptor>(apkFiles.size)
+                    val names = ArrayList<String>(apkFiles.size)
+                    try {
+                        apkFiles.forEachIndexed { idx, file ->
+                            fds.add(
+                                android.os.ParcelFileDescriptor.open(
+                                    file,
+                                    android.os.ParcelFileDescriptor.MODE_READ_ONLY
+                                )
+                            )
+                            names.add(if (idx == 0) "base.apk" else file.name)
+                        }
+                        val result = service.cloneFromApks(
+                            packageName,
+                            fds.toTypedArray(),
+                            names.toTypedArray()
+                        )
+                        if (result == 0) {
+                            return@withAgent true
+                        }
+                        if (result > 0) {
+                            // Launch system install confirmation from foreground Activity in User 10/11
+                            // to satisfy Android 14-17 Background Activity Launch (BAL) rules.
+                            val confirmBridge = Intent(SandboxBridgeActivity.ACTION_BIND_AGENT).apply {
+                                addCategory(Intent.CATEGORY_DEFAULT)
+                                putExtra(SandboxBridgeActivity.EXTRA_CONFIRM_INSTALL_SESSION, result)
+                                addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                                        Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                                        Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                                )
+                            }
+                            return@withAgent runCatching {
+                                appContext.startActivity(confirmBridge)
+                                true
+                            }.getOrDefault(false)
+                        }
+                    } finally {
+                        fds.forEach { runCatching { it.close() } }
+                    }
+                }
+            }
+
+            service.clonePackage(packageName)
+        }
 
     override suspend fun launchPackage(packageName: String, autoUnfreeze: Boolean): Boolean =
         withContext(ioDispatcher) {
@@ -159,7 +225,33 @@ class AndroidSandboxController(
         withAgent(0) { it.freezePackages(packageNames) }
 
     override suspend fun removeClone(packageName: String): Boolean =
-        withAgent(false) { it.removeClone(packageName) }
+        withContext(ioDispatcher) {
+            if (!com.doppelganger.clone.security.PackageNameValidator.isValidPackageName(packageName)) {
+                return@withContext false
+            }
+            val appInfo = runCatching {
+                appContext.packageManager.getApplicationInfo(packageName, 0)
+            }.getOrNull()
+            val isSystem = appInfo != null &&
+                (appInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+            if (isSystem) {
+                return@withContext withAgent(false) { it.removeClone(packageName) }
+            }
+            if (!isBridgeResolvable()) return@withContext false
+            val bridgeIntent = Intent(SandboxBridgeActivity.ACTION_BIND_AGENT).apply {
+                addCategory(Intent.CATEGORY_DEFAULT)
+                putExtra(SandboxBridgeActivity.EXTRA_UNINSTALL_PACKAGE, packageName)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                        Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                )
+            }
+            runCatching {
+                appContext.startActivity(bridgeIntent)
+                true
+            }.getOrDefault(false)
+        }
 
     override suspend fun openWorkAppDetails(packageName: String): Boolean =
         withContext(ioDispatcher) {

@@ -33,7 +33,18 @@ Android restricts toggling system-wide Work Profile Quiet Mode to the default la
 ```sh
 adb shell pm grant com.doppelganger.clone android.permission.MODIFY_QUIET_MODE
 ```
+```Run from d:\VibeCode\Doppleganger:
 
+powershell
+# Install (or update across profiles) on a single connected phone/emulator
+adb install -r app\build\outputs\apk\debug\app-debug.apk
+
+If both your phone and the emulator are connected, check adb devices and target your phone's serial with -s:
+
+powershell
+adb devices
+adb -s <device-serial> install -r app\build\outputs\apk\debug\app-debug.apk
+```
 ## Documentation
 
 - [Changelog](CHANGELOG.md)

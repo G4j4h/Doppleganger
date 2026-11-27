@@ -72,6 +72,11 @@ import com.doppelganger.clone.model.InstalledAppInfo
 import com.doppelganger.clone.model.SandboxState
 import com.doppelganger.clone.util.FormatUtils
 
+private val CardShape = RoundedCornerShape(16.dp)
+private val RowShape = RoundedCornerShape(12.dp)
+private val IconShape = RoundedCornerShape(10.dp)
+private val PillShape = RoundedCornerShape(6.dp)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DoppelgangerScreen(
@@ -85,6 +90,7 @@ fun DoppelgangerScreen(
     onStartProvisioning: () -> Unit,
     onRequestCrossProfileConsent: () -> Unit,
     onOpenSystemWorkSettings: () -> Unit,
+    onOpenSystemDualApps: () -> Unit = {},
     onToggleQuietMode: (Boolean) -> Unit,
     onCloneApp: (InstalledAppInfo) -> Unit,
     onLaunchClone: (InstalledAppInfo) -> Unit,
@@ -151,6 +157,8 @@ fun DoppelgangerScreen(
             )
         },
     ) { innerPadding ->
+        val canCloneNow = state.sandboxState is SandboxState.Provisioned &&
+            !state.sandboxState.isQuietModeEnabled
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -166,12 +174,12 @@ fun DoppelgangerScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (state.isBusy) {
-                item(key = "busy_bar") {
+                item(key = "busy_bar", contentType = "busy_bar") {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
             }
 
-            item(key = "sandbox_banner") {
+            item(key = "sandbox_banner", contentType = "sandbox_banner") {
                 SandboxStatusCard(
                     sandboxState = state.sandboxState,
                     activeCloneCount = state.totalClonedCount - state.frozenClonedCount,
@@ -183,7 +191,7 @@ fun DoppelgangerScreen(
                 )
             }
 
-            item(key = "search_and_filters") {
+            item(key = "search_and_filters", contentType = "search_and_filters") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = state.searchQuery,
@@ -239,7 +247,7 @@ fun DoppelgangerScreen(
             }
 
             if (state.isLoading) {
-                item(key = "loading_state") {
+                item(key = "loading_state", contentType = "loading_state") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -260,7 +268,7 @@ fun DoppelgangerScreen(
                 }
             } else {
                 if (state.clonedApps.isNotEmpty()) {
-                    item(key = "header_clones") {
+                    item(key = "header_clones", contentType = "section_header") {
                         SectionHeader(
                             title = "ISOLATED CLONES",
                             trailing = FormatUtils.formatBytes(state.totalClonedBytes),
@@ -269,6 +277,7 @@ fun DoppelgangerScreen(
                     items(
                         items = state.clonedApps,
                         key = { "clone_${it.packageName}" },
+                        contentType = { "clone_card" },
                     ) { app ->
                         CloneAppCard(
                             app = app,
@@ -281,7 +290,7 @@ fun DoppelgangerScreen(
                 }
 
                 if (state.availableApps.isNotEmpty()) {
-                    item(key = "header_all_apps") {
+                    item(key = "header_all_apps", contentType = "section_header") {
                         SectionHeader(
                             title = "INSTALLED APPS",
                             trailing = "${state.availableApps.size} shown",
@@ -290,12 +299,12 @@ fun DoppelgangerScreen(
                     items(
                         items = state.availableApps,
                         key = { "app_${it.packageName}" },
+                        contentType = { "installed_app_row" },
                     ) { app ->
                         InstalledAppRow(
                             app = app,
                             iconCache = iconCache,
-                            canCloneNow = state.sandboxState is SandboxState.Provisioned &&
-                                !state.sandboxState.isQuietModeEnabled,
+                            canCloneNow = canCloneNow,
                             onRowClick = { selectedSheetApp = app },
                             onCloneClick = { onCloneApp(app) },
                         )
@@ -303,7 +312,7 @@ fun DoppelgangerScreen(
                 }
 
                 if (state.clonedApps.isEmpty() && state.availableApps.isEmpty()) {
-                    item(key = "empty_state") {
+                    item(key = "empty_state", contentType = "empty_state") {
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -368,6 +377,10 @@ fun DoppelgangerScreen(
                 onOpenAppInfo = {
                     selectedSheetApp = null
                     onOpenAppInfo(app)
+                },
+                onOpenSystemDualApps = {
+                    selectedSheetApp = null
+                    onOpenSystemDualApps()
                 },
                 onRenameClone = {
                     selectedSheetApp = null
@@ -446,6 +459,10 @@ fun DoppelgangerScreen(
         SandboxInfoDialog(
             sandboxState = state.sandboxState,
             onDismiss = { showSandboxInfoDialog = false },
+            onOpenSystemDualApps = {
+                showSandboxInfoDialog = false
+                onOpenSystemDualApps()
+            },
             onRequestDestroySandbox = {
                 showSandboxInfoDialog = false
                 showDestroySandboxConfirm = true
@@ -660,11 +677,11 @@ private fun CloneAppCard(
     onToggleFreeze: () -> Unit,
 ) {
     Card(
+        onClick = onCardClick,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onCardClick)
             .testTag("clone_card_${app.packageName}"),
-        shape = RoundedCornerShape(16.dp),
+        shape = CardShape,
     ) {
         Row(
             modifier = Modifier
@@ -692,17 +709,8 @@ private fun CloneAppCard(
                         isFrozen = app.isFrozenInSandbox,
                     )
                 }
-                val metaText = buildString {
-                    append(app.packageName)
-                    if (app.totalApkBytes > 0L) {
-                        append(" • ${FormatUtils.formatBytes(app.totalApkBytes)}")
-                    }
-                    if (app.splitCount > 0) {
-                        append(" (${app.splitCount} splits)")
-                    }
-                }
                 Text(
-                    text = metaText,
+                    text = app.cloneMeta,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -736,13 +744,12 @@ private fun InstalledAppRow(
     onCloneClick: () -> Unit,
 ) {
     Surface(
+        onClick = onRowClick,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onRowClick)
             .testTag("app_row_${app.packageName}"),
         tonalElevation = 1.dp,
-        shape = RoundedCornerShape(12.dp),
+        shape = RowShape,
     ) {
         Row(
             modifier = Modifier
@@ -760,14 +767,8 @@ private fun InstalledAppRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val subtitle = buildString {
-                    append(app.packageName)
-                    if (app.versionName.isNotBlank()) append(" • v${app.versionName}")
-                    if (app.totalApkBytes > 0L) append(" • ${FormatUtils.formatBytes(app.totalApkBytes)}")
-                    if (app.splitCount > 0) append(" • +${app.splitCount} splits")
-                }
                 Text(
-                    text = subtitle,
+                    text = app.rowSubtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -804,7 +805,7 @@ private fun StatusPill(text: String, isFrozen: Boolean) {
     Surface(
         color = bg,
         contentColor = fg,
-        shape = RoundedCornerShape(6.dp),
+        shape = PillShape,
     ) {
         Text(
             text = text,
@@ -822,31 +823,31 @@ private fun AppIconView(
     iconCache: AppIconCache?,
     badged: Boolean,
 ) {
-    val bitmap by produceState<ImageBitmap?>(
-        initialValue = iconCache?.getCached(packageName),
+    val cached = iconCache?.getCached(packageName)
+    val currentBitmap = cached ?: produceState<ImageBitmap?>(
+        initialValue = null,
         key1 = packageName,
         key2 = iconCache,
     ) {
-        if (value == null && iconCache != null) {
+        if (iconCache != null) {
             value = iconCache.loadIcon(packageName)
         }
-    }
+    }.value
 
     Box(modifier = Modifier.size(46.dp)) {
-        val currentBitmap = bitmap
         if (currentBitmap != null) {
             Image(
                 bitmap = currentBitmap,
                 contentDescription = label,
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(10.dp)),
+                    .clip(IconShape),
             )
         } else {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(IconShape)
                     .background(MaterialTheme.colorScheme.secondaryContainer),
                 contentAlignment = Alignment.Center,
             ) {
@@ -889,6 +890,7 @@ private fun AppActionsBottomSheet(
     onCloneNow: () -> Unit,
     onExportApk: () -> Unit,
     onOpenAppInfo: () -> Unit,
+    onOpenSystemDualApps: () -> Unit,
     onRenameClone: () -> Unit,
     onRemoveClone: () -> Unit,
 ) {
@@ -938,6 +940,13 @@ private fun AppActionsBottomSheet(
                 supportingContent = { Text("Customize display name in Doppelganger & shortcuts") },
                 modifier = Modifier.clickable(onClick = onRenameClone),
             )
+            ListItem(
+                headlineContent = { Text("Need a 3rd Copy? Open System Dual Apps") },
+                supportingContent = {
+                    Text("Uses built-in OS Dual Apps / XSpace with untouched signature (banking-safe)")
+                },
+                modifier = Modifier.clickable(onClick = onOpenSystemDualApps),
+            )
         } else if (sandboxState is SandboxState.Provisioned) {
             ListItem(
                 headlineContent = { Text("Clone into Work Sandbox") },
@@ -981,6 +990,7 @@ private fun AppActionsBottomSheet(
 private fun SandboxInfoDialog(
     sandboxState: SandboxState,
     onDismiss: () -> Unit,
+    onOpenSystemDualApps: () -> Unit,
     onRequestDestroySandbox: () -> Unit,
 ) {
     AlertDialog(
@@ -996,6 +1006,10 @@ private fun SandboxInfoDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                HorizontalDivider()
+                TextButton(onClick = onOpenSystemDualApps) {
+                    Text("Open System Dual Apps (Copy #3)")
+                }
                 if (sandboxState is SandboxState.Provisioned && !sandboxState.isQuietModeEnabled) {
                     HorizontalDivider()
                     TextButton(onClick = onRequestDestroySandbox) {

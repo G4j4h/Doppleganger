@@ -129,6 +129,9 @@ class MainActivity : ComponentActivity() {
                     onOpenSystemWorkSettings = {
                         openSystemWorkSettings(snackbarHostState, scope)
                     },
+                    onOpenSystemDualApps = {
+                        openSystemDualApps(snackbarHostState, scope)
+                    },
                     onToggleQuietMode = viewModel::toggleQuietMode,
                     onCloneApp = viewModel::cloneApp,
                     onLaunchClone = viewModel::launchClone,
@@ -190,6 +193,48 @@ class MainActivity : ComponentActivity() {
             else -> scope.launch {
                 snackbarHostState.showSnackbar("Unable to open system settings.")
             }
+        }
+    }
+
+    private fun openSystemDualApps(
+        snackbarHostState: SnackbarHostState,
+        scope: kotlinx.coroutines.CoroutineScope,
+    ) {
+        val candidates = listOf(
+            // Xiaomi / Redmi / Poco (HyperOS / MIUI Dual Apps / XSpace)
+            Intent("miui.intent.action.XSPACE_SETTING"),
+            Intent().setClassName(
+                "com.miui.securitycore",
+                "com.miui.xspace.ui.activity.XSpaceSettingActivity",
+            ),
+            // Samsung One UI Dual Messenger
+            Intent().setClassName(
+                "com.android.settings",
+                "com.samsung.android.settings.dualapp.DualAppSettingsActivity",
+            ),
+            // OPPO / OnePlus / Realme App Cloner
+            Intent("oplus.intent.action.MULTI_APP_SETTINGS"),
+            Intent().setClassName(
+                "com.oplus.multiapp",
+                "com.oplus.multiapp.ui.MultiAppSettingActivity",
+            ),
+            // Vivo / iQOO App Clone
+            Intent().setClassName(
+                "com.vivo.doubleinstance",
+                "com.vivo.doubleinstance.DoubleInstanceActivity",
+            ),
+            // Generic Android fallback
+            Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        for (intent in candidates) {
+            if (intent.resolveActivity(packageManager) != null) {
+                val launched = runCatching { startActivity(intent) }.isSuccess
+                if (launched) return
+            }
+        }
+        scope.launch {
+            snackbarHostState.showSnackbar("System Dual Apps settings are not available on this device.")
         }
     }
 }

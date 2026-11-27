@@ -8,6 +8,7 @@
     <uses-permission android:name="com.doppelganger.clone.permission.CROSS_PROFILE_IPC" />
     <uses-permission android:name="android.permission.INTERACT_ACROSS_PROFILES" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
@@ -105,7 +106,10 @@
             </intent-filter>
         </receiver>
 
-        <!-- Internal receiver for PackageInstaller.uninstall status inside Work Profile -->
+        <!-- Internal receivers for PackageInstaller install/uninstall status inside Work Profile -->
+        <receiver
+            android:name=".sandbox.InstallStatusReceiver"
+            android:exported="false" />
         <receiver
             android:name=".sandbox.UninstallStatusReceiver"
             android:exported="false" />

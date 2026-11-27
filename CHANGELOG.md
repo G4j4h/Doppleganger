@@ -4,6 +4,22 @@ All notable changes to **Doppelganger** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows [Semantic Versioning](https://semver.org/).
 
+## [2.0.1] - 2026-11-27
+
+### Added
+- **System Dual Apps Shortcut (Copy `#3`, Banking-Safe):** Added an `"Open System Dual Apps (Copy #3)"` entry in the Sandbox dialog and cloned-app action sheet that launches the device's built-in Dual Apps / XSpace / Dual Messenger / App Cloner settings (Xiaomi HyperOS/MIUI, Samsung One UI, OPPO/OnePlus/Realme, Vivo, with Android Settings fallback) so users can run a 3rd OS-native copy with an untouched signature without Shizuku or root.
+- **R8 Release Sideload Build & Docs:** Configured `release` build (`versionCode 3`, `versionName 2.0.1`) with explicit AIDL keep rules (`ICloneAgentService`, `ICloneBridgeCallback`) in `proguard-rules.pro` and added ADB install instructions to `README.md`.
+
+### Changed
+- **Smooth `LazyColumn` Scrolling Performance:**
+  - Added explicit `contentType` to every `LazyColumn` item/list block for Compose slot recycling, pre-computed formatted app subtitles (`rowSubtitle`, `cloneMeta`) off the UI thread, removed redundant `.clip()` passes, and hoisted reusable `RoundedCornerShape` constants.
+  - Increased `AppIconCache` `LruCache` from `128` to `384` entries, downscaled oversized bitmaps to `96px`, bounded concurrent icon decodes via `Dispatchers.IO.limitedParallelism(4)`, and bypassed `produceState` coroutine allocation for already-cached icons.
+  - Enabled signed R8-minified `release` builds for smooth ART Compose runtime performance.
+
+### Fixed
+- **BYOD Third-Party App Cloning (`PackageInstaller.Session`):** Replaced `DevicePolicyManager.installExistingPackage()` (which throws `SecurityException` on non-affiliated BYOD Work Profiles for Play Store/user apps) with `ICloneAgentService.cloneFromApks()`, streaming the untouched `base.apk` + split APKs into `PackageInstaller.Session` inside the Work Profile and clearing `DISALLOW_INSTALL_UNKNOWN_SOURCES`.
+- **Android 14–17 `BAL_BLOCK` on Install & Uninstall Prompts:** Routed both `PackageInstaller` `CONFIRM_INSTALL` (`EXTRA_CONFIRM_INSTALL_SESSION` via `InstallStatusReceiver`) and user-app clone removal (`EXTRA_UNINSTALL_PACKAGE` via `Intent.ACTION_DELETE`) through the foreground `SandboxBridgeActivity` in the Work Profile so system install/uninstall confirmation dialogs are never blocked by Background Activity Launch restrictions.
+
 ## [2.0.0] - 2026-11-27
 
 ### Added

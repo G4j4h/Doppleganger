@@ -12,10 +12,14 @@ import android.os.Binder
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.UserManager
 import android.provider.Settings
 import android.util.Log
 import com.doppelganger.clone.security.PackageNameValidator
+import java.io.FileInputStream
+import java.util.concurrent.TimeUnit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -85,9 +89,7 @@ class CloneAgentService : Service() {
             val dpm = requireProfileOwnerDpm()
             val admin = CloneAdminReceiver.getComponentName(this@CloneAgentService)
 
-            // Ensure work profile initialization stayed intact
-            WorkProfileInitializer.finalizeWorkProfile(this@CloneAgentService)
-
+            // 1. Try affiliated installExistingPackage (works on affiliated/DO devices)
             val installed = runCatching {
                 dpm.installExistingPackage(admin, validPkg)
             }.getOrDefault(false)
@@ -97,12 +99,100 @@ class CloneAgentService : Service() {
                 return true
             }
 
-            // Fallback for preloaded system packages already present in User 10
+            // 2. Try enabling a preloaded system package already present in this Work Profile
             return runCatching {
                 dpm.enableSystemApp(admin, validPkg)
                 dpm.setApplicationHidden(admin, validPkg, false)
                 packageManager.getLaunchIntentForPackage(validPkg) != null
             }.getOrDefault(false)
+        }
+
+        override fun cloneFromApks(
+            packageName: String?,
+            apkFds: Array<out ParcelFileDescriptor>?,
+            apkNames: Array<out String>?,
+        ): Int {
+            enforceTrustedCrossProfileCaller()
+            val validPkg = PackageNameValidator.requireValidPackageName(packageName)
+            if (validPkg == this@CloneAgentService.packageName) return -1
+            if (apkFds.isNullOrEmpty() || apkNames.isNullOrEmpty() || apkFds.size != apkNames.size) {
+                return -1
+            }
+
+            val dpm = requireProfileOwnerDpm()
+            val admin = CloneAdminReceiver.getComponentName(this@CloneAgentService)
+            runCatching {
+                dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
+            }
+
+            val installer = packageManager.packageInstaller
+            val params = android.content.pm.PackageInstaller.SessionParams(
+                android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL
+            ).apply {
+                setAppPackageName(validPkg)
+            }
+
+            var sessionId = -1
+            var session: android.content.pm.PackageInstaller.Session? = null
+            return try {
+                sessionId = installer.createSession(params)
+                val latch = InstallStatusReceiver.registerSession(sessionId)
+                session = installer.openSession(sessionId)
+
+                for (i in apkFds.indices) {
+                    val safeName = apkNames[i].substringAfterLast('/').substringAfterLast('\\')
+                        .ifBlank { "split_$i.apk" }
+                    val fd = apkFds[i]
+                    session.openWrite(safeName, 0L, -1L).use { out ->
+                        FileInputStream(fd.fileDescriptor).use { input ->
+                            input.copyTo(out, bufferSize = 64 * 1024)
+                        }
+                        session.fsync(out)
+                    }
+                }
+
+                // Explicit target component required for FLAG_MUTABLE PendingIntent per android-intent-security
+                val callbackIntent = Intent().apply {
+                    component = ComponentName(this@CloneAgentService, InstallStatusReceiver::class.java)
+                }
+                val pendingIntent = PendingIntent.getBroadcast(
+                    this@CloneAgentService,
+                    sessionId,
+                    callbackIntent,
+                    PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+
+                session.commit(pendingIntent.intentSender)
+                session.close()
+                session = null
+
+                val completed = latch.await(45L, TimeUnit.SECONDS)
+                val outcome = InstallStatusReceiver.consumeOutcome(sessionId)
+                when {
+                    completed && outcome?.status == android.content.pm.PackageInstaller.STATUS_SUCCESS -> {
+                        runCatching { dpm.setApplicationHidden(admin, validPkg, false) }
+                        0
+                    }
+                    completed && outcome?.status == android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                        sessionId
+                    }
+                    else -> {
+                        Log.w(TAG, "cloneFromApks failed for $validPkg: outcome=$outcome")
+                        -1
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "cloneFromApks exception for $validPkg", t)
+                runCatching { session?.abandon() }
+                if (sessionId >= 0) {
+                    InstallStatusReceiver.consumeOutcome(sessionId)
+                    InstallStatusReceiver.consumeConfirmIntent(sessionId)
+                    runCatching { installer.abandonSession(sessionId) }
+                }
+                -1
+            } finally {
+                apkFds.forEach { runCatching { it.close() } }
+            }
         }
 
         override fun launchPackage(packageName: String?, autoUnfreeze: Boolean): Boolean {

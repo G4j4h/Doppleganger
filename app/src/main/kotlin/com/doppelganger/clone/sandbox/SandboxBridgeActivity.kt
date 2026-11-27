@@ -45,6 +45,20 @@ class SandboxBridgeActivity : Activity() {
             return
         }
 
+        val confirmSessionId = intent?.getIntExtra(EXTRA_CONFIRM_INSTALL_SESSION, -1) ?: -1
+        if (confirmSessionId >= 0) {
+            handleConfirmInstallSession(confirmSessionId)
+            finishSilently()
+            return
+        }
+
+        val uninstallPkg = intent?.getStringExtra(EXTRA_UNINSTALL_PACKAGE)
+        if (uninstallPkg != null) {
+            handleForegroundUninstall(uninstallPkg)
+            finishSilently()
+            return
+        }
+
         val extraBundle = intent?.getBundleExtra(EXTRA_BUNDLE)
         val callbackBinder = extraBundle?.getBinder(KEY_CALLBACK_BINDER)
         val callback = callbackBinder?.let { ICloneBridgeCallback.Stub.asInterface(it) }
@@ -113,6 +127,57 @@ class SandboxBridgeActivity : Activity() {
         }
     }
 
+    private fun handleConfirmInstallSession(sessionId: Int) {
+        val confirmIntent = InstallStatusReceiver.consumeConfirmIntent(sessionId) ?: return
+        val forbiddenUriFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+        if ((confirmIntent.flags and forbiddenUriFlags) != 0) return
+        confirmIntent.selector = null
+        val resolved = confirmIntent.resolveActivity(packageManager) ?: return
+        if (!resolved.packageName.contains("packageinstaller", ignoreCase = true) &&
+            resolved.packageName != "android"
+        ) {
+            return
+        }
+        confirmIntent.component = resolved
+        confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(confirmIntent) }
+    }
+
+    private fun handleForegroundUninstall(pkg: String) {
+        if (!PackageNameValidator.isValidPackageName(pkg)) return
+        val dpm = getSystemService(DevicePolicyManager::class.java) ?: return
+        if (!dpm.isProfileOwnerApp(packageName)) return
+        val admin = CloneAdminReceiver.getComponentName(this)
+
+        val appInfo = runCatching {
+            packageManager.getApplicationInfo(
+                pkg,
+                android.content.pm.PackageManager.MATCH_UNINSTALLED_PACKAGES
+            )
+        }.getOrNull() ?: return
+
+        val isSystem = (appInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+        if (isSystem) {
+            runCatching { dpm.setApplicationHidden(admin, pkg, true) }
+            return
+        }
+
+        if (dpm.isApplicationHidden(admin, pkg)) {
+            runCatching { dpm.setApplicationHidden(admin, pkg, false) }
+        }
+        runCatching { dpm.setUninstallBlocked(admin, pkg, false) }
+
+        val deleteIntent = Intent(Intent.ACTION_DELETE, Uri.fromParts("package", pkg, null)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (deleteIntent.resolveActivity(packageManager) != null) {
+            runCatching { startActivity(deleteIntent) }
+        }
+    }
+
     private fun disableTransitionAnimations() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
@@ -135,5 +200,7 @@ class SandboxBridgeActivity : Activity() {
         const val EXTRA_LAUNCH_PACKAGE = "extra_launch_package"
         const val EXTRA_AUTO_UNFREEZE = "extra_auto_unfreeze"
         const val EXTRA_DETAILS_PACKAGE = "extra_details_package"
+        const val EXTRA_CONFIRM_INSTALL_SESSION = "extra_confirm_install_session"
+        const val EXTRA_UNINSTALL_PACKAGE = "extra_uninstall_package"
     }
 }

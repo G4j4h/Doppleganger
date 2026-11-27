@@ -31,6 +31,25 @@ data class InstalledAppInfo(
 ) {
     val displayCloneName: String
         get() = customCloneLabel?.takeIf { it.isNotBlank() } ?: "$label (Clone)"
+
+    val cloneMeta: String = buildString {
+        append(packageName)
+        if (totalApkBytes > 0L) {
+            append(" • ${com.doppelganger.clone.util.FormatUtils.formatBytes(totalApkBytes)}")
+        }
+        if (splitCount > 0) {
+            append(" ($splitCount splits)")
+        }
+    }
+
+    val rowSubtitle: String = buildString {
+        append(packageName)
+        if (versionName.isNotBlank()) append(" • v$versionName")
+        if (totalApkBytes > 0L) {
+            append(" • ${com.doppelganger.clone.util.FormatUtils.formatBytes(totalApkBytes)}")
+        }
+        if (splitCount > 0) append(" • +$splitCount splits")
+    }
 }
 
 enum class AppFilter {

@@ -21,6 +21,11 @@ object WorkProfileInitializer {
 
         dpm.setProfileName(admin, appContext.getString(R.string.sandbox_profile_name))
 
+        // Allow Profile Owner to install user APKs into the Work Sandbox via PackageInstaller.Session
+        runCatching {
+            dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
+        }
+
         // Enable SandboxBridgeActivity ONLY inside the Work Profile so implicit ACTION_BIND_AGENT
         // intents fired from Personal Profile forward straight into User 10 with zero chooser UI.
         pm.setComponentEnabledSetting(

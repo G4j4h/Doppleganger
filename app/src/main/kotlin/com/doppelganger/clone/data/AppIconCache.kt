@@ -10,13 +10,15 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class AppIconCache(
     private val context: Context,
-    private val workerDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val workerDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(4),
 ) {
-    private val cache = object : LruCache<String, ImageBitmap>(128) {}
+    private val cache = object : LruCache<String, ImageBitmap>(384) {}
 
     fun getCached(packageName: String): ImageBitmap? = cache.get(packageName)
 
@@ -26,7 +28,7 @@ class AppIconCache(
             cache.get(packageName)?.let { return@withContext it }
             runCatching {
                 val drawable = context.packageManager.getApplicationIcon(packageName)
-                drawableToBitmap(drawable, sizePx = 128).asImageBitmap().also {
+                drawableToBitmap(drawable, sizePx = 96).asImageBitmap().also {
                     cache.put(packageName, it)
                 }
             }.getOrNull()
@@ -34,15 +36,19 @@ class AppIconCache(
     }
 
     companion object {
-        fun drawableToBitmap(drawable: Drawable, sizePx: Int = 128): Bitmap {
+        fun drawableToBitmap(drawable: Drawable, sizePx: Int = 96): Bitmap {
             if (drawable is BitmapDrawable && drawable.bitmap != null) {
-                return drawable.bitmap
+                val src = drawable.bitmap
+                if (src.width <= sizePx && src.height <= sizePx) {
+                    return src
+                }
+                return Bitmap.createScaledBitmap(src, sizePx, sizePx, true)
             }
-            val width = drawable.intrinsicWidth.takeIf { it > 0 } ?: sizePx
-            val height = drawable.intrinsicHeight.takeIf { it > 0 } ?: sizePx
+            val targetW = (drawable.intrinsicWidth.takeIf { it > 0 } ?: sizePx).coerceAtMost(sizePx)
+            val targetH = (drawable.intrinsicHeight.takeIf { it > 0 } ?: sizePx).coerceAtMost(sizePx)
             val bitmap = Bitmap.createBitmap(
-                width.coerceAtMost(sizePx * 2),
-                height.coerceAtMost(sizePx * 2),
+                targetW,
+                targetH,
                 Bitmap.Config.ARGB_8888
             )
             val canvas = Canvas(bitmap)
