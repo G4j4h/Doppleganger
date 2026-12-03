@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="fixture_launch_failed">Fixture could not start. Return to the lab and import the approved APK again.</string>
+</resources>

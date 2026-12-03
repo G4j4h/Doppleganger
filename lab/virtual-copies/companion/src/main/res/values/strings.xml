@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="fixture_not_imported">Import the approved fixture APK to open a virtual session.</string>
+    <string name="fixture_ready">Verified fixture APK. Ready to open.</string>
+    <string name="fixture_verifying">Verifying fixture APK…</string>
+    <string name="fixture_rejected">Import rejected. Choose the approved fixture APK.</string>
+    <string name="import_fixture">Import fixture APK</string>
+    <string name="open_fixture">Open Stage 2 session</string>
+    <string name="copy_name_hint">Copy name</string>
+    <string name="create_copy">Create copy</string>
+    <string name="refresh_copies">Check again</string>
+    <string name="copy_open">Open</string>
+    <string name="copy_rename">Rename</string>
+    <string name="copy_reset">Reset data</string>
+    <string name="copy_retry_create">Retry create</string>
+    <string name="copy_cancel_reset">Cancel reset</string>
+    <string name="copy_forget">Forget record</string>
+    <string name="copy_open_settings">Open Settings</string>
+    <string name="copy_action">%1$s %2$s</string>
+    <string name="copy_status">%1$s · %2$s</string>
+    <string name="copy_ready">Ready</string>
+    <string name="copy_creating">Creation pending</string>
+    <string name="copy_deleting">Awaiting Android reset confirmation</string>
+    <string name="copy_unavailable">Unavailable</string>
+    <string name="copy_incompatible">Incompatible</string>
+    <string name="copy_needs_verification">Needs verification</string>
+    <string name="runner_missing">Runner missing</string>
+    <string name="runner_unlinked">Unlinked · reset required before use</string>
+    <string name="runner_slot">Slot %1$s</string>
+    <string name="copy_reset_title">Reset %1$s?</string>
+    <string name="copy_reset_message">In Android Settings for %1$s, open Storage and tap Clear storage. This permanently erases the data in that runner. Return here to check confirmation.</string>
+    <string name="copy_forget_title">Forget %1$s?</string>
+    <string name="copy_forget_message">This removes the record from this list. Runner data stays on the device.</string>
+    <string name="copy_error">Lab operation failed.</string>
+</resources>

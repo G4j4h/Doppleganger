@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Virtual Copies Fixture</string>
+    <string name="fixture_build">Fixture build %1$s (%2$d)</string>
+    <string name="marker_hint">Enter a test marker</string>
+    <string name="save_preference">Save to SharedPreferences</string>
+    <string name="save_database">Save to SQLite</string>
+    <string name="read_storage">Read stored values</string>
+    <string name="preference_value">SharedPreferences: %1$s</string>
+    <string name="database_value">SQLite: %1$s</string>
+    <string name="marker_unset">(unset)</string>
+    <string name="marker_unavailable">(unavailable)</string>
+    <string name="preference_write_error">Could not save the SharedPreferences marker.</string>
+    <string name="database_write_error">Could not save the SQLite marker.</string>
+    <string name="database_read_error">Could not read the SQLite marker.</string>
+</resources>
