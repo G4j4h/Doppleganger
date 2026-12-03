@@ -1,9 +1,7 @@
 package com.doppelganger.clone.sandbox
 
-import android.app.PendingIntent
 import android.app.Service
 import android.app.admin.DevicePolicyManager
-import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -18,8 +16,6 @@ import android.os.UserManager
 import android.provider.Settings
 import android.util.Log
 import com.doppelganger.clone.security.PackageNameValidator
-import java.io.FileInputStream
-import java.util.concurrent.TimeUnit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -44,6 +40,11 @@ class CloneAgentService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val binder = object : ICloneAgentService.Stub() {
+        override fun getProtocolVersion(): Int {
+            enforceTrustedCrossProfileCaller()
+            requireProfileOwnerDpm()
+            return 1
+        }
 
         override fun listInstalledPackagesJson(): String {
             enforceTrustedCrossProfileCaller()
@@ -125,70 +126,40 @@ class CloneAgentService : Service() {
                 dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
             }
 
-            val installer = packageManager.packageInstaller
-            val params = android.content.pm.PackageInstaller.SessionParams(
-                android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL
-            ).apply {
-                setAppPackageName(validPkg)
+            val operations = PackageOperationStore(this@CloneAgentService)
+            operations.pending(validPkg, uninstall = false)?.let { pending ->
+                apkFds.forEach { it.close() }
+                return pending.id
             }
-
+            val installer = packageManager.packageInstaller
             var sessionId = -1
-            var session: android.content.pm.PackageInstaller.Session? = null
+            var operationId = -1
             return try {
+                val params = android.content.pm.PackageInstaller.SessionParams(
+                    android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL
+                ).apply { setAppPackageName(validPkg) }
                 sessionId = installer.createSession(params)
-                val latch = InstallStatusReceiver.registerSession(sessionId)
-                session = installer.openSession(sessionId)
-
-                for (i in apkFds.indices) {
-                    val safeName = apkNames[i].substringAfterLast('/').substringAfterLast('\\')
-                        .ifBlank { "split_$i.apk" }
-                    val fd = apkFds[i]
-                    session.openWrite(safeName, 0L, -1L).use { out ->
-                        FileInputStream(fd.fileDescriptor).use { input ->
-                            input.copyTo(out, bufferSize = 64 * 1024)
+                val op = operations.create(validPkg, uninstall = false, sessionId = sessionId)
+                operationId = op.id
+                installer.openSession(sessionId).use { session ->
+                    for (i in apkFds.indices) {
+                        val name = apkNames[i]
+                        require(com.doppelganger.clone.security.PackageNameValidator.isValidExportFileName(name) && name.endsWith(".apk"))
+                        session.openWrite(name, 0L, -1L).use { out ->
+                            // The stream owns its duplicate; the incoming descriptor is closed once below.
+                            ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(apkFds[i].fileDescriptor)).use { input ->
+                                input.copyTo(out, bufferSize = 64 * 1024)
+                            }
+                            session.fsync(out)
                         }
-                        session.fsync(out)
                     }
+                    session.commit(operations.callback(op).intentSender)
                 }
-
-                // Explicit target component required for FLAG_MUTABLE PendingIntent per android-intent-security
-                val callbackIntent = Intent().apply {
-                    component = ComponentName(this@CloneAgentService, InstallStatusReceiver::class.java)
-                }
-                val pendingIntent = PendingIntent.getBroadcast(
-                    this@CloneAgentService,
-                    sessionId,
-                    callbackIntent,
-                    PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                )
-
-                session.commit(pendingIntent.intentSender)
-                session.close()
-                session = null
-
-                val completed = latch.await(45L, TimeUnit.SECONDS)
-                val outcome = InstallStatusReceiver.consumeOutcome(sessionId)
-                when {
-                    completed && outcome?.status == android.content.pm.PackageInstaller.STATUS_SUCCESS -> {
-                        runCatching { dpm.setApplicationHidden(admin, validPkg, false) }
-                        0
-                    }
-                    completed && outcome?.status == android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                        sessionId
-                    }
-                    else -> {
-                        Log.w(TAG, "cloneFromApks failed for $validPkg: outcome=$outcome")
-                        -1
-                    }
-                }
-            } catch (t: Throwable) {
-                Log.e(TAG, "cloneFromApks exception for $validPkg", t)
-                runCatching { session?.abandon() }
-                if (sessionId >= 0) {
-                    InstallStatusReceiver.consumeOutcome(sessionId)
-                    InstallStatusReceiver.consumeConfirmIntent(sessionId)
-                    runCatching { installer.abandonSession(sessionId) }
-                }
+                op.id
+            } catch (e: Exception) {
+                Log.e(TAG, "Could not queue clone of $validPkg", e)
+                if (sessionId >= 0) runCatching { installer.abandonSession(sessionId) }
+                if (operationId >= 0) operations.fail(operationId)
                 -1
             } finally {
                 apkFds.forEach { runCatching { it.close() } }
@@ -245,53 +216,51 @@ class CloneAgentService : Service() {
 
         override fun removeClone(packageName: String?): Boolean {
             enforceTrustedCrossProfileCaller()
-            val validPkg = PackageNameValidator.requireValidPackageName(packageName)
-            if (validPkg == this@CloneAgentService.packageName) return false
+            val pkg = PackageNameValidator.requireValidPackageName(packageName)
+            if (pkg == this@CloneAgentService.packageName) return false
+            val dpm = requireProfileOwnerDpm()
+            val ai = packageManager.getApplicationInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES)
+            // A synchronous success here is only meaningful for hiding a system clone.
+            return ai.flags and ApplicationInfo.FLAG_SYSTEM != 0 &&
+                dpm.setApplicationHidden(CloneAdminReceiver.getComponentName(this@CloneAgentService), pkg, true)
+        }
+
+        override fun beginRemoveClone(packageName: String?): Int {
+            enforceTrustedCrossProfileCaller()
+            val pkg = PackageNameValidator.requireValidPackageName(packageName)
+            if (pkg == this@CloneAgentService.packageName) return -1
             val dpm = requireProfileOwnerDpm()
             val admin = CloneAdminReceiver.getComponentName(this@CloneAgentService)
-            val pm = packageManager
-
-            val appInfo = runCatching {
-                pm.getApplicationInfo(validPkg, PackageManager.MATCH_UNINSTALLED_PACKAGES)
-            }.getOrNull() ?: return false
-
-            val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-            if (isSystem) {
-                return runCatching { dpm.setApplicationHidden(admin, validPkg, true) }
-                    .getOrDefault(false)
+            val ai = packageManager.getApplicationInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES)
+            if (ai.flags and ApplicationInfo.FLAG_SYSTEM != 0) {
+                return if (dpm.setApplicationHidden(admin, pkg, true)) 0 else -1
             }
-
-            // Ensure unhidden before triggering PackageInstaller.uninstall
-            if (dpm.isApplicationHidden(admin, validPkg)) {
-                dpm.setApplicationHidden(admin, validPkg, false)
+            val operations = PackageOperationStore(this@CloneAgentService)
+            operations.pending(pkg, uninstall = true)?.let { return it.id }
+            val frozen = dpm.isApplicationHidden(admin, pkg)
+            val op = operations.create(pkg, uninstall = true, wasFrozen = frozen)
+            return try {
+                if (frozen) check(dpm.setApplicationHidden(admin, pkg, false))
+                dpm.setUninstallBlocked(admin, pkg, false)
+                packageManager.packageInstaller.uninstall(pkg, operations.callback(op).intentSender)
+                op.id
+            } catch (e: Exception) {
+                operations.fail(op.id)
+                Log.e(TAG, "Could not queue uninstall of $pkg", e)
+                -1
             }
+        }
 
-            // Explicit target component required for FLAG_MUTABLE PendingIntent per android-intent-security
-            val callbackIntent = Intent().apply {
-                component = ComponentName(this@CloneAgentService, UninstallStatusReceiver::class.java)
-            }
-            val pendingIntent = PendingIntent.getBroadcast(
-                this@CloneAgentService,
-                validPkg.hashCode(),
-                callbackIntent,
-                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
-            return runCatching {
-                pm.packageInstaller.uninstall(validPkg, pendingIntent.intentSender)
-                true
-            }.onFailure {
-                Log.e(TAG, "Failed to uninstall cloned package: $validPkg", it)
-            }.getOrDefault(false)
+        override fun getOperationStatus(operationId: Int): Int {
+            enforceTrustedCrossProfileCaller()
+            requireProfileOwnerDpm()
+            return PackageOperationStore(this@CloneAgentService).status(operationId)
         }
 
         override fun openAppDetails(packageName: String?): Boolean {
             enforceTrustedCrossProfileCaller()
             val validPkg = PackageNameValidator.requireValidPackageName(packageName)
-            val dpm = requireProfileOwnerDpm()
-            val admin = CloneAdminReceiver.getComponentName(this@CloneAgentService)
-            if (dpm.isApplicationHidden(admin, validPkg)) {
-                dpm.setApplicationHidden(admin, validPkg, false)
-            }
+            requireProfileOwnerDpm()
             val settingsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                 data = Uri.fromParts("package", validPkg, null)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

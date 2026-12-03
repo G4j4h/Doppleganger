@@ -35,6 +35,7 @@ data class DoppelgangerUiState(
     val totalClonedCount: Int = 0,
     val frozenClonedCount: Int = 0,
     val totalClonedBytes: Long = 0L,
+    val errorMessage: String? = null,
 )
 
 sealed interface UiEvent {
@@ -55,6 +56,7 @@ class DoppelgangerViewModel(
     private val queryFlow = MutableStateFlow("")
     private val filterFlow = MutableStateFlow(AppFilter.ALL)
     private val sortFlow = MutableStateFlow(AppSort.NAME_ASC)
+    private val errorFlow = MutableStateFlow<String?>(null)
 
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
@@ -64,8 +66,9 @@ class DoppelgangerViewModel(
         isBusyFlow,
         sandboxStateFlow,
         allAppsFlow,
-        combine(queryFlow, filterFlow, sortFlow, ::Triple)
-    ) { isLoading, isBusy, sandbox, allApps, (query, filter, sort) ->
+        combine(queryFlow, filterFlow, sortFlow, ::Triple).combine(errorFlow) { choices, error -> choices to error }
+    ) { isLoading, isBusy, sandbox, allApps, (choices, error) ->
+        val (query, filter, sort) = choices
         val normalizedQuery = query.trim().lowercase(Locale.ROOT)
 
         val matchingApps = allApps.filter { app ->
@@ -110,6 +113,7 @@ class DoppelgangerViewModel(
             totalClonedCount = allClones.size,
             frozenClonedCount = allClones.count { it.isFrozenInSandbox },
             totalClonedBytes = allClones.sumOf { it.totalApkBytes },
+            errorMessage = error,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -121,203 +125,154 @@ class DoppelgangerViewModel(
         refresh()
     }
 
+    private var refreshGeneration = 0L
+    private var mutationInFlight = false
+
     fun refresh() {
-        viewModelScope.launch {
-            if (allAppsFlow.value.isEmpty()) {
-                isLoadingFlow.value = true
-            }
-            val sandbox = sandboxManager.detectState()
-            sandboxStateFlow.value = sandbox
-            val apps = catalogDataSource.loadCatalog(sandbox)
-            allAppsFlow.value = apps
-            isLoadingFlow.value = false
-        }
+        if (mutationInFlight) return
+        viewModelScope.launch { refreshInternal() }
     }
 
-    fun onSearchQueryChange(newQuery: String) {
-        queryFlow.value = newQuery
-    }
-
-    fun onFilterChange(filter: AppFilter) {
-        filterFlow.value = filter
-    }
-
+    fun onSearchQueryChange(newQuery: String) { queryFlow.value = newQuery }
+    fun onFilterChange(filter: AppFilter) { filterFlow.value = filter }
     fun onToggleSort() {
-        sortFlow.value = when (sortFlow.value) {
-            AppSort.NAME_ASC -> AppSort.SIZE_DESC
-            AppSort.SIZE_DESC -> AppSort.NAME_ASC
-        }
+        sortFlow.value = if (sortFlow.value == AppSort.NAME_ASC) AppSort.SIZE_DESC else AppSort.NAME_ASC
     }
 
-    fun cloneApp(app: InstalledAppInfo) {
+    private fun message(text: String) { _events.tryEmit(UiEvent.ShowMessage(text)) }
+
+    private fun ready(): Boolean {
+        val state = sandboxStateFlow.value
+        val ready = state is SandboxState.Provisioned && state.isConnected && !state.isQuietModeEnabled
+        if (!ready) message("Connect and resume the Work Sandbox before changing clones.")
+        return ready
+    }
+
+    // Acquire synchronously: two taps cannot both enter before the first coroutine starts.
+    private fun mutate(block: suspend () -> Unit) {
+        if (mutationInFlight) return
+        mutationInFlight = true
+        isBusyFlow.value = true
+        refreshGeneration++
         viewModelScope.launch {
-            val sandbox = sandboxStateFlow.value
-            if (sandbox !is SandboxState.Provisioned) {
-                _events.tryEmit(
-                    UiEvent.ShowMessage("Set up & connect the Work Sandbox first to create an isolated clone.")
-                )
-                return@launch
-            }
-            if (sandbox.isQuietModeEnabled) {
-                _events.tryEmit(UiEvent.ShowMessage("Resume the Work Sandbox before cloning apps."))
-                return@launch
-            }
-            isBusyFlow.value = true
             try {
-                val ok = sandboxManager.clonePackage(app.packageName)
-                if (ok) {
-                    metadataRepo.upsert(CloneMetadata(packageName = app.packageName))
-                    refreshInternal()
-                    _events.tryEmit(UiEvent.ShowMessage("Isolated clone created: ${app.label}"))
-                } else {
-                    _events.tryEmit(UiEvent.ShowMessage("Could not clone ${app.label} into Work Sandbox"))
-                }
+                block()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                errorFlow.value = e.message ?: "Operation failed."
+                message(e.message ?: "Operation failed. Please refresh and try again.")
             } finally {
+                mutationInFlight = false
                 isBusyFlow.value = false
             }
         }
     }
 
-    fun launchClone(app: InstalledAppInfo) {
-        viewModelScope.launch {
-            val sandbox = sandboxStateFlow.value
-            if (sandbox !is SandboxState.Provisioned || sandbox.isQuietModeEnabled) {
-                _events.tryEmit(UiEvent.ShowMessage("Work Sandbox is paused or not connected."))
-                return@launch
-            }
-            val wasFrozen = app.isFrozenInSandbox
-            val ok = sandboxManager.launchPackage(app.packageName, autoUnfreeze = true)
-            if (ok) {
-                if (wasFrozen) refreshInternal()
-            } else {
-                _events.tryEmit(UiEvent.ShowMessage("Unable to launch ${app.displayCloneName}"))
-            }
-        }
-    }
-
-    fun setCloneFrozen(app: InstalledAppInfo, frozen: Boolean) {
-        viewModelScope.launch {
-            isBusyFlow.value = true
-            try {
-                val ok = sandboxManager.setPackageFrozen(app.packageName, frozen)
-                if (ok) {
-                    refreshInternal()
-                    val verb = if (frozen) "Frozen" else "Unfrozen"
-                    _events.tryEmit(UiEvent.ShowMessage("$verb ${app.displayCloneName}"))
-                } else {
-                    _events.tryEmit(UiEvent.ShowMessage("Failed to update freeze state"))
-                }
-            } finally {
-                isBusyFlow.value = false
-            }
-        }
-    }
-
-    fun freezeAllClones() {
-        viewModelScope.launch {
-            val activePackages = allAppsFlow.value
-                .filter { it.isClonedInSandbox && !it.isFrozenInSandbox }
-                .map { it.packageName }
-            if (activePackages.isEmpty()) {
-                _events.tryEmit(UiEvent.ShowMessage("All clones are already frozen."))
-                return@launch
-            }
-            isBusyFlow.value = true
-            try {
-                val count = sandboxManager.freezePackages(activePackages)
-                refreshInternal()
-                _events.tryEmit(UiEvent.ShowMessage("Frozen $count active clone(s)"))
-            } finally {
-                isBusyFlow.value = false
-            }
-        }
-    }
-
-    fun renameClone(app: InstalledAppInfo, newName: String) {
-        val trimmed = newName.trim()
-        if (trimmed.isEmpty()) return
-        viewModelScope.launch {
-            metadataRepo.rename(app.packageName, trimmed)
+    fun cloneApp(app: InstalledAppInfo) = mutate {
+        if (!ready()) return@mutate
+        val previous = metadataRepo.loadAll()[app.packageName]
+        if (sandboxManager.clonePackage(app.packageName)) {
+            metadataRepo.upsert((previous ?: CloneMetadata(app.packageName)).copy(
+                label = app.label, versionName = app.versionName, isSystemApp = app.isSystemApp,
+            ))
             refreshInternal()
-            _events.tryEmit(UiEvent.ShowMessage("Renamed clone to $trimmed"))
+            message("Isolated clone created: ${app.label}")
+        } else {
+            message("Clone was not completed for ${app.label}. No clone metadata was added.")
         }
     }
 
-    fun removeClone(app: InstalledAppInfo) {
-        viewModelScope.launch {
-            isBusyFlow.value = true
-            try {
-                val sandbox = sandboxStateFlow.value
-                val removed = if (sandbox is SandboxState.Provisioned && !sandbox.isQuietModeEnabled) {
-                    sandboxManager.removeClone(app.packageName)
-                } else {
-                    true
-                }
-                if (removed) {
-                    metadataRepo.remove(app.packageName)
-                    refreshInternal()
-                    _events.tryEmit(UiEvent.ShowMessage("Removed clone profile for ${app.label}"))
-                } else {
-                    _events.tryEmit(UiEvent.ShowMessage("Could not remove ${app.displayCloneName}"))
-                }
-            } finally {
-                isBusyFlow.value = false
-            }
+    fun launchClone(app: InstalledAppInfo) = mutate {
+        if (!ready()) return@mutate
+        if (!sandboxManager.launchPackage(app.packageName, autoUnfreeze = true)) {
+            message("Unable to launch ${app.displayCloneName}")
+        }
+        refreshInternal()
+    }
+
+    fun setCloneFrozen(app: InstalledAppInfo, frozen: Boolean) = mutate {
+        if (!ready()) return@mutate
+        if (sandboxManager.setPackageFrozen(app.packageName, frozen)) {
+            refreshInternal()
+            message("${if (frozen) "Frozen" else "Unfrozen"} ${app.displayCloneName}")
+        } else message("Failed to update freeze state")
+    }
+
+    fun freezeAllClones() = mutate {
+        if (!ready()) return@mutate
+        val packages = allAppsFlow.value.filter { it.isClonedInSandbox && !it.isFrozenInSandbox }.map { it.packageName }
+        if (packages.isEmpty()) { message("All clones are already frozen."); return@mutate }
+        val count = sandboxManager.freezePackages(packages)
+        refreshInternal()
+        message("Frozen $count active clone(s)")
+    }
+
+    fun renameClone(app: InstalledAppInfo, newName: String) = mutate {
+        if (newName.isBlank()) return@mutate
+        metadataRepo.rename(app.packageName, newName.trim())
+        refreshInternal()
+        message("Renamed clone to ${newName.trim()}")
+    }
+
+    fun removeClone(app: InstalledAppInfo) = mutate {
+        if (!ready()) return@mutate
+        metadataRepo.loadAll() // Check readability before changing the OS state.
+        if (sandboxManager.removeClone(app.packageName)) {
+            metadataRepo.remove(app.packageName)
+            refreshInternal()
+            message(if (app.isSystemApp) "System clone hidden. Its accounts and data are retained." else "Removed ${app.displayCloneName}")
+        } else {
+            message("Removal was not completed. Clone metadata was preserved.")
+            refreshInternal()
         }
     }
 
-    fun openAppDetails(app: InstalledAppInfo) {
-        viewModelScope.launch {
-            if (app.isClonedInSandbox && sandboxStateFlow.value is SandboxState.Provisioned) {
-                val opened = sandboxManager.openWorkAppDetails(app.packageName)
-                if (!opened) {
-                    _events.tryEmit(UiEvent.OpenPersonalAppInfo(app.packageName))
-                }
-            } else {
-                _events.tryEmit(UiEvent.OpenPersonalAppInfo(app.packageName))
-            }
-        }
+    fun openAppDetails(app: InstalledAppInfo) = mutate {
+        if (app.isClonedInSandbox) {
+            if (!ready()) return@mutate
+            if (!sandboxManager.openWorkAppDetails(app.packageName)) message("Unable to open Work Profile app info.")
+        } else _events.tryEmit(UiEvent.OpenPersonalAppInfo(app.packageName))
     }
 
-    fun toggleQuietMode(enabled: Boolean) {
-        viewModelScope.launch {
-            isBusyFlow.value = true
-            try {
-                val ok = sandboxManager.requestQuietMode(enabled)
-                refreshInternal()
-                if (!ok) {
-                    _events.tryEmit(
-                        UiEvent.ShowMessage("Grant MODIFY_QUIET_MODE via ADB or toggle Work Apps in Quick Settings.")
-                    )
-                }
-            } finally {
-                isBusyFlow.value = false
-            }
-        }
+    fun toggleQuietMode(enabled: Boolean) = mutate {
+        if (sandboxStateFlow.value !is SandboxState.Provisioned) return@mutate
+        if (!sandboxManager.requestQuietMode(enabled)) message("Grant MODIFY_QUIET_MODE via ADB or toggle Work Apps in Quick Settings.")
+        refreshInternal()
     }
 
-    fun destroySandbox() {
-        viewModelScope.launch {
-            isBusyFlow.value = true
-            try {
-                val ok = sandboxManager.destroySandbox()
-                if (ok) {
-                    metadataRepo.clearAll()
-                    _events.tryEmit(UiEvent.ShowMessage("Destroying Work Sandbox…"))
-                    refreshInternal()
-                } else {
-                    _events.tryEmit(UiEvent.ShowMessage("Could not reach Work Sandbox to wipe."))
-                }
-            } finally {
-                isBusyFlow.value = false
-            }
-        }
+    fun destroySandbox() = mutate {
+        if (!ready()) return@mutate
+        metadataRepo.loadAll()
+        if (sandboxManager.destroySandbox()) {
+            metadataRepo.clearAll()
+            message("Work Sandbox removed.")
+            refreshInternal()
+        } else message("Work Sandbox removal was not confirmed. Metadata was preserved.")
     }
 
     private suspend fun refreshInternal() {
-        val sandbox = sandboxManager.detectState()
-        sandboxStateFlow.value = sandbox
-        allAppsFlow.value = catalogDataSource.loadCatalog(sandbox)
+        val generation = ++refreshGeneration
+        if (allAppsFlow.value.isEmpty()) isLoadingFlow.value = true
+        try {
+            val sandbox = sandboxManager.detectState()
+            if (generation == refreshGeneration) sandboxStateFlow.value = sandbox
+            val apps = catalogDataSource.loadCatalog(sandbox)
+            if (generation == refreshGeneration) {
+                sandboxStateFlow.value = sandbox
+                allAppsFlow.value = apps
+                errorFlow.value = null
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (generation == refreshGeneration) {
+                errorFlow.value = e.message ?: "Could not refresh apps."
+                message(errorFlow.value!!)
+            }
+        } finally {
+            if (generation == refreshGeneration) isLoadingFlow.value = false
+        }
     }
 
     override fun onCleared() {

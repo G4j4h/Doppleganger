@@ -5,6 +5,25 @@ plugins {
     jacoco
 }
 
+jacoco { toolVersion = "0.8.14" }
+
+tasks.withType<Test>().configureEach {
+    extensions.configure<org.gradle.testing.jacoco.plugins.JacocoTaskExtension> {
+        isIncludeNoLocationClasses = true
+        excludes = listOf("jdk.internal.*")
+    }
+}
+
+tasks.register<JacocoReport>("jacocoTestReport") {
+    dependsOn("testDebugUnitTest")
+    executionData(fileTree(layout.buildDirectory) { include("jacoco/testDebugUnitTest.exec") })
+    sourceDirectories.setFrom(files("src/main/kotlin"))
+    classDirectories.setFrom(fileTree(layout.buildDirectory.dir("intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes")) {
+        exclude("**/R.class", "**/R$*.class", "**/BuildConfig.*", "**/*$*Serializer*.class")
+    })
+    reports { xml.required = true; html.required = true }
+}
+
 android {
     namespace = "com.doppelganger.clone"
     compileSdk {

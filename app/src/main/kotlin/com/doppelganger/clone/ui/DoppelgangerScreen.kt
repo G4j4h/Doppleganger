@@ -158,7 +158,7 @@ fun DoppelgangerScreen(
         },
     ) { innerPadding ->
         val canCloneNow = state.sandboxState is SandboxState.Provisioned &&
-            !state.sandboxState.isQuietModeEnabled
+            !state.sandboxState.isQuietModeEnabled && state.sandboxState.isConnected && !state.isBusy
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -173,6 +173,11 @@ fun DoppelgangerScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            state.errorMessage?.let { error ->
+                item(key = "catalog_error", contentType = "catalog_error") {
+                    Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("catalog_error"))
+                }
+            }
             if (state.isBusy) {
                 item(key = "busy_bar", contentType = "busy_bar") {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -281,10 +286,11 @@ fun DoppelgangerScreen(
                     ) { app ->
                         CloneAppCard(
                             app = app,
+                            canControl = canCloneNow,
                             iconCache = iconCache,
                             onCardClick = { selectedSheetApp = app },
-                            onLaunch = { onLaunchClone(app) },
-                            onToggleFreeze = { onSetCloneFrozen(app, !app.isFrozenInSandbox) },
+                            onLaunch = { if (canCloneNow) onLaunchClone(app) },
+                            onToggleFreeze = { if (canCloneNow) onSetCloneFrozen(app, !app.isFrozenInSandbox) },
                         )
                     }
                 }
@@ -347,12 +353,14 @@ fun DoppelgangerScreen(
         }
     }
 
-    selectedSheetApp?.let { app ->
+    selectedSheetApp?.let { selected ->
+        val app = (state.clonedApps + state.availableApps).firstOrNull { it.packageName == selected.packageName } ?: selected
         ModalBottomSheet(
             onDismissRequest = { selectedSheetApp = null },
         ) {
             AppActionsBottomSheet(
                 app = app,
+                isBusy = state.isBusy,
                 sandboxState = state.sandboxState,
                 onLaunchClone = {
                     selectedSheetApp = null
@@ -431,10 +439,12 @@ fun DoppelgangerScreen(
     deleteDialogApp?.let { app ->
         AlertDialog(
             onDismissRequest = { deleteDialogApp = null },
-            title = { Text("Remove Clone?") },
+            title = { Text(if (app.isSystemApp) "Hide System Clone?" else "Remove Clone?") },
             text = {
                 Text(
-                    "This removes ${app.displayCloneName} and its isolated data from the Work Sandbox. Your personal ${app.label} app is untouched."
+                    if (app.isSystemApp)
+                        "This hides ${app.displayCloneName}. Its accounts and data are retained and will return if you clone it again. Your personal app is untouched."
+                    else "This uninstalls ${app.displayCloneName} and its isolated data after Android confirms removal. Your personal ${app.label} app is untouched."
                 )
             },
             confirmButton = {
@@ -444,7 +454,7 @@ fun DoppelgangerScreen(
                         deleteDialogApp = null
                     }
                 ) {
-                    Text("Remove")
+                    Text(if (app.isSystemApp) "Hide (Keep Data)" else "Remove")
                 }
             },
             dismissButton = {
@@ -671,6 +681,7 @@ private fun SectionHeader(title: String, trailing: String) {
 @Composable
 private fun CloneAppCard(
     app: InstalledAppInfo,
+    canControl: Boolean,
     iconCache: AppIconCache?,
     onCardClick: () -> Unit,
     onLaunch: () -> Unit,
@@ -705,7 +716,7 @@ private fun CloneAppCard(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     StatusPill(
-                        text = if (app.isFrozenInSandbox) "FROZEN" else "ACTIVE",
+                        text = when { app.isSandboxPaused -> "PAUSED"; !app.isSandboxStateKnown -> "UNKNOWN"; app.isFrozenInSandbox -> "FROZEN"; else -> "ACTIVE" },
                         isFrozen = app.isFrozenInSandbox,
                     )
                 }
@@ -720,6 +731,7 @@ private fun CloneAppCard(
             Spacer(Modifier.width(8.dp))
             OutlinedButton(
                 onClick = onToggleFreeze,
+                enabled = canControl,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             ) {
                 Text(if (app.isFrozenInSandbox) "Unfreeze" else "Freeze")
@@ -727,6 +739,7 @@ private fun CloneAppCard(
             Spacer(Modifier.width(6.dp))
             Button(
                 onClick = onLaunch,
+                enabled = canControl,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             ) {
                 Text("Launch")
@@ -893,7 +906,10 @@ private fun AppActionsBottomSheet(
     onOpenSystemDualApps: () -> Unit,
     onRenameClone: () -> Unit,
     onRemoveClone: () -> Unit,
+    isBusy: Boolean = false,
 ) {
+    val canControl = !isBusy && sandboxState is SandboxState.Provisioned &&
+        sandboxState.isConnected && !sandboxState.isQuietModeEnabled
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -923,12 +939,12 @@ private fun AppActionsBottomSheet(
             ListItem(
                 headlineContent = { Text("Launch Isolated Clone") },
                 supportingContent = { Text("Opens inside Work Sandbox (auto-unfreezes if frozen)") },
-                modifier = Modifier.clickable(onClick = onLaunchClone),
+                modifier = Modifier.clickable(enabled = canControl, onClick = onLaunchClone),
             )
             ListItem(
                 headlineContent = { Text(if (app.isFrozenInSandbox) "Unfreeze Clone" else "Freeze Clone") },
                 supportingContent = { Text("Suspends background processes & notifications for 0% battery drain") },
-                modifier = Modifier.clickable(onClick = onToggleFreeze),
+                modifier = Modifier.clickable(enabled = canControl, onClick = onToggleFreeze),
             )
             ListItem(
                 headlineContent = { Text("Pin Home Screen Shortcut") },
@@ -937,13 +953,13 @@ private fun AppActionsBottomSheet(
             )
             ListItem(
                 headlineContent = { Text("Rename Clone") },
-                supportingContent = { Text("Customize display name in Doppelganger & shortcuts") },
+                supportingContent = { Text("Customize display name in Doppelganger") },
                 modifier = Modifier.clickable(onClick = onRenameClone),
             )
             ListItem(
                 headlineContent = { Text("Need a 3rd Copy? Open System Dual Apps") },
                 supportingContent = {
-                    Text("Uses built-in OS Dual Apps / XSpace with untouched signature (banking-safe)")
+                    Text("Opens device Dual Apps settings. Supported apps and banking compatibility depend on your device.")
                 },
                 modifier = Modifier.clickable(onClick = onOpenSystemDualApps),
             )
@@ -951,7 +967,7 @@ private fun AppActionsBottomSheet(
             ListItem(
                 headlineContent = { Text("Clone into Work Sandbox") },
                 supportingContent = { Text("Installs isolated copy with separate storage & accounts") },
-                modifier = Modifier.clickable(onClick = onCloneNow),
+                modifier = Modifier.clickable(enabled = canControl, onClick = onCloneNow),
             )
         }
 
@@ -977,10 +993,10 @@ private fun AppActionsBottomSheet(
         if (app.isClonedInSandbox) {
             ListItem(
                 headlineContent = {
-                    Text("Remove Clone", color = MaterialTheme.colorScheme.error)
+                    Text(if (app.isSystemApp) "Hide System Clone (Keep Data)" else "Remove Clone", color = MaterialTheme.colorScheme.error)
                 },
-                supportingContent = { Text("Uninstalls or hides the sandboxed copy without touching personal app") },
-                modifier = Modifier.clickable(onClick = onRemoveClone),
+                supportingContent = { Text("System clones are hidden with data retained; other clones are uninstalled after confirmation") },
+                modifier = Modifier.clickable(enabled = canControl, onClick = onRemoveClone),
             )
         }
     }

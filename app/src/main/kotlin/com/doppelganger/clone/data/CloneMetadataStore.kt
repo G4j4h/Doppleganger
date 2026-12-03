@@ -77,25 +77,27 @@ class FileCloneMetadataStore(
 
     override suspend fun clearAll() = withContext(ioDispatcher) {
         mutex.withLock {
+            readLocked() // Never erase an unreadable store, even through an explicit reset.
             writeAtomicallyLocked(emptyList())
         }
     }
 
     private fun readLocked(): List<CloneMetadata> {
         if (storeFile.exists()) {
-            return runCatching {
+            return readOrThrow(storeFile) {
                 val raw = storeFile.readText(StandardCharsets.UTF_8)
-                if (raw.isBlank()) emptyList()
-                else json.decodeFromString(CloneMetadataFile.serializer(), raw)
-                    .items
-                    .filter { PackageNameValidator.isValidPackageName(it.packageName) }
-            }.getOrDefault(emptyList())
+                val parsed = json.decodeFromString(CloneMetadataFile.serializer(), raw)
+                require(parsed.schemaVersion == 2) { "Unsupported metadata schema" }
+                require(parsed.items.all { PackageNameValidator.isValidPackageName(it.packageName) })
+                parsed.items
+            }
         }
 
         if (legacyFile.exists()) {
             val migrated = migrateLegacyV1(legacyFile)
             writeAtomicallyLocked(migrated)
-            legacyFile.delete()
+            // Keep the original as a recovery copy; only remove the migration input after success.
+            Files.move(legacyFile.toPath(), File(storageDir, "$FILE_LEGACY_V1.bak").toPath(), StandardCopyOption.REPLACE_EXISTING)
             return migrated
         }
 
@@ -103,18 +105,23 @@ class FileCloneMetadataStore(
     }
 
     private fun migrateLegacyV1(file: File): List<CloneMetadata> {
-        return runCatching {
+        return readOrThrow(file) {
             val raw = file.readText(StandardCharsets.UTF_8)
             val element = json.parseToJsonElement(raw)
-            if (element !is JsonArray) return emptyList()
-            element.mapNotNull { item ->
-                val obj = item as? JsonObject ?: return@mapNotNull null
-                val pkg = obj["package"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                if (!PackageNameValidator.isValidPackageName(pkg)) return@mapNotNull null
+            require(element is JsonArray) { "Expected legacy metadata array" }
+            element.map { item ->
+                val obj = item as? JsonObject ?: error("Invalid legacy record")
+                val pkg = PackageNameValidator.requireValidPackageName(obj["package"]?.jsonPrimitive?.content)
                 val label = obj["name"]?.jsonPrimitive?.content
                 CloneMetadata(packageName = pkg, customLabel = label)
             }
-        }.getOrDefault(emptyList())
+        }
+    }
+
+    private fun <T> readOrThrow(file: File, block: () -> T): T = try {
+        block()
+    } catch (e: Exception) {
+        throw java.io.IOException("Cannot read ${file.name}. Original data was preserved; restore or repair this file before editing clones.", e)
     }
 
     private fun writeAtomicallyLocked(items: List<CloneMetadata>) {
@@ -127,6 +134,9 @@ class FileCloneMetadataStore(
             CloneMetadataFile(schemaVersion = 2, items = items)
         )
         tmpFile.writeText(payload, StandardCharsets.UTF_8)
+        if (storeFile.exists()) {
+            Files.copy(storeFile.toPath(), File(storageDir, "$FILE_V2.bak").toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
         try {
             Files.move(
                 tmpFile.toPath(),

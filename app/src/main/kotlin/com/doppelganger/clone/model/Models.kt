@@ -8,6 +8,10 @@ data class CloneMetadata(
     val packageName: String,
     val customLabel: String? = null,
     val createdEpochMs: Long = System.currentTimeMillis(),
+    val label: String? = null,
+    val versionName: String = "",
+    val isSystemApp: Boolean = false,
+    val isFrozen: Boolean = false,
 )
 
 @Serializable
@@ -28,6 +32,8 @@ data class InstalledAppInfo(
     val isFrozenInSandbox: Boolean,
     val customCloneLabel: String? = null,
     val cloneCreatedEpochMs: Long? = null,
+    val isSandboxStateKnown: Boolean = true,
+    val isSandboxPaused: Boolean = false,
 ) {
     val displayCloneName: String
         get() = customCloneLabel?.takeIf { it.isNotBlank() } ?: "$label (Clone)"

@@ -4,6 +4,7 @@ import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
 import android.os.Process
@@ -20,6 +21,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
@@ -42,11 +48,14 @@ interface CloneSandboxManager {
 class AndroidSandboxController(
     private val context: Context,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val operationTimeoutMs: Long = 600_000L,
 ) : CloneSandboxManager {
 
     private val appContext = context.applicationContext
     private val json = Json { ignoreUnknownKeys = true }
     private val bindMutex = Mutex()
+    private val connectionGeneration = AtomicInteger()
+    private val identityFile = File(appContext.noBackupFilesDir, "sandbox-profile-serial")
 
     @Volatile
     private var boundService: ICloneAgentService? = null
@@ -69,29 +78,15 @@ class AndroidSandboxController(
             PERMISSION_MODIFY_QUIET_MODE
         ) == PackageManager.PERMISSION_GRANTED
 
-        // Check if our cross-profile bridge resolves (true when Doppelganger owns an awake Work Profile)
-        if (isBridgeResolvable()) {
-            val secondaryHandle = findSecondaryProfile(userManager) ?: Process.myUserHandle()
-            val connected = ensureConnected() != null
-            return@withContext SandboxState.Provisioned(
-                workUser = secondaryHandle,
-                isConnected = connected,
-                isQuietModeEnabled = false,
-                canToggleQuietMode = canToggleQuiet,
-            )
-        }
-
-        // Check if a secondary profile exists in Quiet Mode (paused)
-        val quietProfile = userManager.userProfiles
-            .firstOrNull { it != Process.myUserHandle() && userManager.isQuietModeEnabled(it) }
-        if (quietProfile != null) {
+        val trusted = trustedProfile(userManager)
+        if (trusted != null && userManager.isQuietModeEnabled(trusted)) {
             disconnect()
-            return@withContext SandboxState.Provisioned(
-                workUser = quietProfile,
-                isConnected = false,
-                isQuietModeEnabled = true,
-                canToggleQuietMode = canToggleQuiet,
-            )
+            return@withContext SandboxState.Provisioned(trusted, false, true, canToggleQuiet)
+        }
+        val connected = if (isBridgeResolvable()) ensureConnected() != null else false
+        val verified = trustedProfile(userManager)
+        if (verified != null) {
+            return@withContext SandboxState.Provisioned(verified, connected, userManager.isQuietModeEnabled(verified), canToggleQuiet)
         }
 
         val canProvision = runCatching {
@@ -119,13 +114,11 @@ class AndroidSandboxController(
 
     override fun createCrossProfileConsentIntent(): Intent? = null
 
-    override suspend fun listSandboxPackages(): Map<String, SandboxPackageState> =
-        withAgent(emptyMap()) { service ->
-            val raw = service.listInstalledPackagesJson()
-            if (raw.isBlank()) emptyMap()
-            else json.decodeFromString(ListSerializer(SandboxPackageState.serializer()), raw)
-                .associateBy { it.packageName }
-        }
+    override suspend fun listSandboxPackages(): Map<String, SandboxPackageState> = withContext(ioDispatcher) {
+        val service = ensureConnected() ?: throw java.io.IOException("Work Sandbox is disconnected")
+        json.decodeFromString(ListSerializer(SandboxPackageState.serializer()), service.listInstalledPackagesJson())
+            .associateBy { it.packageName }
+    }
 
     override suspend fun clonePackage(packageName: String): Boolean =
         withAgent(false) { service ->
@@ -170,23 +163,8 @@ class AndroidSandboxController(
                         if (result == 0) {
                             return@withAgent true
                         }
-                        if (result > 0) {
-                            // Launch system install confirmation from foreground Activity in User 10/11
-                            // to satisfy Android 14-17 Background Activity Launch (BAL) rules.
-                            val confirmBridge = Intent(SandboxBridgeActivity.ACTION_BIND_AGENT).apply {
-                                addCategory(Intent.CATEGORY_DEFAULT)
-                                putExtra(SandboxBridgeActivity.EXTRA_CONFIRM_INSTALL_SESSION, result)
-                                addFlags(
-                                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                                        Intent.FLAG_ACTIVITY_NO_ANIMATION or
-                                        Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
-                                )
-                            }
-                            return@withAgent runCatching {
-                                appContext.startActivity(confirmBridge)
-                                true
-                            }.getOrDefault(false)
-                        }
+                        if (result > 0) return@withAgent awaitOperation(service, result)
+
                     } finally {
                         fds.forEach { runCatching { it.close() } }
                     }
@@ -224,34 +202,37 @@ class AndroidSandboxController(
     override suspend fun freezePackages(packageNames: List<String>): Int =
         withAgent(0) { it.freezePackages(packageNames) }
 
-    override suspend fun removeClone(packageName: String): Boolean =
-        withContext(ioDispatcher) {
-            if (!com.doppelganger.clone.security.PackageNameValidator.isValidPackageName(packageName)) {
-                return@withContext false
-            }
-            val appInfo = runCatching {
-                appContext.packageManager.getApplicationInfo(packageName, 0)
-            }.getOrNull()
-            val isSystem = appInfo != null &&
-                (appInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
-            if (isSystem) {
-                return@withContext withAgent(false) { it.removeClone(packageName) }
-            }
-            if (!isBridgeResolvable()) return@withContext false
-            val bridgeIntent = Intent(SandboxBridgeActivity.ACTION_BIND_AGENT).apply {
-                addCategory(Intent.CATEGORY_DEFAULT)
-                putExtra(SandboxBridgeActivity.EXTRA_UNINSTALL_PACKAGE, packageName)
-                addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_NO_ANIMATION or
-                        Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
-                )
-            }
-            runCatching {
-                appContext.startActivity(bridgeIntent)
-                true
-            }.getOrDefault(false)
+    override suspend fun removeClone(packageName: String): Boolean = withAgent(false) { service ->
+        if (!com.doppelganger.clone.security.PackageNameValidator.isValidPackageName(packageName)) return@withAgent false
+        when (val operationId = service.beginRemoveClone(packageName)) {
+            0 -> true
+            -1 -> false
+            else -> awaitOperation(service, operationId)
         }
+    }
+
+    private suspend fun awaitOperation(service: ICloneAgentService, operationId: Int): Boolean {
+        var prompted = false
+        return withTimeoutOrNull(operationTimeoutMs) {
+            while (true) {
+                when (service.getOperationStatus(operationId)) {
+                    PackageOperationStore.SUCCEEDED -> return@withTimeoutOrNull true
+                    PackageOperationStore.FAILED -> return@withTimeoutOrNull false
+                    PackageOperationStore.NEEDS_CONFIRMATION -> if (!prompted) {
+                        val bridge = Intent(SandboxBridgeActivity.ACTION_BIND_AGENT).apply {
+                            addCategory(Intent.CATEGORY_DEFAULT)
+                            putExtra(SandboxBridgeActivity.EXTRA_CONFIRM_INSTALL_SESSION, operationId)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+                        }
+                        appContext.startActivity(bridge)
+                        prompted = true
+                    }
+                }
+                delay(250L)
+            }
+            @Suppress("UNREACHABLE_CODE") false
+        } ?: false
+    }
 
     override suspend fun openWorkAppDetails(packageName: String): Boolean =
         withContext(ioDispatcher) {
@@ -276,32 +257,43 @@ class AndroidSandboxController(
 
     override suspend fun requestQuietMode(enabled: Boolean): Boolean = withContext(ioDispatcher) {
         val userManager = appContext.getSystemService(UserManager::class.java) ?: return@withContext false
-        val target = findSecondaryProfile(userManager) ?: return@withContext false
+        val target = trustedProfile(userManager) ?: return@withContext false
         if (enabled) disconnect()
-        runCatching {
-            userManager.requestQuietModeEnabled(enabled, target)
-        }.getOrDefault(false)
+        if (!userManager.requestQuietModeEnabled(enabled, target)) return@withContext false
+        withTimeoutOrNull(15_000L) {
+            while (userManager.isQuietModeEnabled(target) != enabled) delay(250L)
+            if (!enabled) while (ensureConnected() == null) delay(250L)
+            true
+        } ?: false
     }
 
     override suspend fun destroySandbox(): Boolean = withContext(ioDispatcher) {
-        val ok = withAgent(false) { service ->
-            service.destroySandbox()
+        val users = appContext.getSystemService(UserManager::class.java) ?: return@withContext false
+        val target = trustedProfile(users) ?: return@withContext false
+        if (!withAgent(false) { it.destroySandbox(); true }) return@withContext false
+        val removed = withTimeoutOrNull(30_000L) {
+            while (target in users.userProfiles) delay(250L)
             true
-        }
+        } ?: false
         disconnect()
-        ok
+        if (removed) identityFile.delete()
+        removed
     }
 
     override fun disconnect() {
+        connectionGeneration.incrementAndGet()
         boundService = null
     }
 
     private suspend fun <T> withAgent(
         fallback: T,
-        block: (ICloneAgentService) -> T,
+        block: suspend (ICloneAgentService) -> T,
     ): T = withContext(ioDispatcher) {
         val service = ensureConnected() ?: return@withContext fallback
-        runCatching { block(service) }.getOrElse {
+        try { block(service) } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("SandboxController", "Agent operation failed", e)
             disconnect()
             fallback
         }
@@ -314,8 +306,22 @@ class AndroidSandboxController(
         return appContext.packageManager.resolveActivity(bridgeIntent, 0) != null
     }
 
-    private fun findSecondaryProfile(userManager: UserManager): UserHandle? {
-        return userManager.userProfiles.firstOrNull { it != Process.myUserHandle() }
+    private fun trustedProfile(users: UserManager): UserHandle? {
+        val serial = runCatching { identityFile.readText().toLong() }.getOrNull() ?: return null
+        return users.userProfiles.firstOrNull {
+            it != Process.myUserHandle() && users.getSerialNumberForUser(it) == serial
+        }
+    }
+
+    private fun authenticateCallback(): UserHandle {
+        val uid = Binder.getCallingUid()
+        require(uid != Process.myUid() && uid % 100000 == Process.myUid() % 100000) { "Unexpected agent UID" }
+        appContext.enforceCallingPermission(CloneAgentService.PERMISSION_CROSS_PROFILE_IPC, "Untrusted agent callback")
+        require(appContext.packageManager.checkSignatures(Process.myUid(), uid) == PackageManager.SIGNATURE_MATCH)
+        val user = UserHandle.getUserHandleForUid(uid)
+        val users = appContext.getSystemService(UserManager::class.java) ?: error("UserManager unavailable")
+        require(user != Process.myUserHandle() && user in users.userProfiles) { "Agent is not in an associated profile" }
+        return user
     }
 
     private suspend fun ensureConnected(): ICloneAgentService? {
@@ -324,20 +330,33 @@ class AndroidSandboxController(
 
         return bindMutex.withLock {
             boundService?.takeIf { it.asBinder().isBinderAlive }?.let { return@withLock it }
+            val generation = connectionGeneration.get()
             withTimeoutOrNull(5_000L) {
                 suspendCancellableCoroutine { cont ->
+                    val accepted = AtomicBoolean(false)
                     val callback = object : ICloneBridgeCallback.Stub() {
                         override fun onAgentConnected(agentBinder: IBinder?) {
+                            val user = try { authenticateCallback() } catch (_: Exception) { return }
+                            if (!cont.isActive || generation != connectionGeneration.get() || !accepted.compareAndSet(false, true)) return
                             val stub = agentBinder?.let { ICloneAgentService.Stub.asInterface(it) }
                             if (stub != null) {
-                                runCatching {
-                                    agentBinder.linkToDeath({ boundService = null }, 0)
+                                try {
+                                    require(stub.getProtocolVersion() == 1) { "Update Doppelganger in both profiles" }
+                                    val users = appContext.getSystemService(UserManager::class.java)!!
+                                    val serial = users.getSerialNumberForUser(user)
+                                    require(serial >= 0)
+                                    agentBinder.linkToDeath({
+                                        if (boundService?.asBinder() == agentBinder) boundService = null
+                                    }, 0)
+                                    identityFile.writeText(serial.toString())
+                                    if (generation == connectionGeneration.get() && cont.isActive) boundService = stub
+                                } catch (_: Exception) {
+                                    if (cont.isActive) cont.resume(null)
+                                    return
                                 }
-                                boundService = stub
                             }
-                            if (cont.isActive) {
-                                cont.resume(stub)
-                            }
+                            if (cont.isActive) cont.resume(stub)
+
                         }
                     }
 

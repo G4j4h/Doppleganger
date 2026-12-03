@@ -4,8 +4,8 @@ An OS-isolated Android app cloner & split-APK manager built with **Kotlin**, **J
 
 ## Capabilities
 
-- **True OS-Level App Cloning (`Work Profile Sandbox`):** Provisions an Android Managed Work Profile (`DevicePolicyManager`) and installs untouched existing apps (`installExistingPackage`) into an isolated user profile (`/data/user/<workId>`) with completely separate accounts/storage, intact original APK signatures, and native App Bundle (split APK) support.
-- **Cross-Profile Bound AIDL Control (`API 30–37`):** Communicates across Personal and Work profiles via `addCrossProfileIntentFilter` (`FLAG_MANAGED_CAN_ACCESS_PARENT`) + `SandboxBridgeActivity` (`ICloneBridgeCallback` / `ICloneAgentService` AIDL) guarded by a custom `signature` permission (`CROSS_PROFILE_IPC`) — zero localhost sockets (compatible with Android 17 loopback restrictions) and BAL-compliant foreground clone launches.
+- **True OS-Level App Cloning (`Work Profile Sandbox`):** Provisions an Android Managed Work Profile (`DevicePolicyManager`) and installs untouched APKs (`PackageInstaller`, with `installExistingPackage` for supported system/affiliated packages) into an isolated user profile (`/data/user/<workId>`) with completely separate accounts/storage, intact original APK signatures, and native App Bundle (split APK) support. Success is reported only after the OS confirms installation.
+- **Cross-Profile Bound AIDL Control (`API 30–37`):** Communicates across Personal and Work profiles via `addCrossProfileIntentFilter` (`FLAG_MANAGED_CAN_ACCESS_PARENT`) + `SandboxBridgeActivity` (`ICloneBridgeCallback` / `ICloneAgentService` AIDL) guarded by a custom `signature` permission (`CROSS_PROFILE_IPC`), authenticated callback UID/signature, and a verified profile serial — zero localhost sockets (compatible with Android 17 loopback restrictions) and BAL-compliant foreground clone launches.
 - **Zero-Battery Freeze & Auto-Unfreeze Shortcuts:** Freeze individual clones (`setApplicationHidden`) or **Freeze All Clones** in one tap; pin badged home-screen shortcuts that automatically unfreeze and launch your clone on tap.
 - **Split-APK Aware Exporter:** Calculates total package size across `base.apk` + `splitSourceDirs` and exports standalone apps as `.apk` or App Bundles as `.apks` archives via a scoped, read-only `ApkProvider`.
 
@@ -33,18 +33,21 @@ Android restricts toggling system-wide Work Profile Quiet Mode to the default la
 ```sh
 adb shell pm grant com.doppelganger.clone android.permission.MODIFY_QUIET_MODE
 ```
-```Run from d:\VibeCode\Doppleganger:
+Run from the project directory, selecting the intended device explicitly when more than one is connected:
 
-powershell
-# Install (or update across profiles) on a single connected phone/emulator
-adb install -r app\build\outputs\apk\debug\app-debug.apk
-
-If both your phone and the emulator are connected, check adb devices and target your phone's serial with -s:
-
-powershell
+```powershell
 adb devices
-adb -s <device-serial> install -r app\build\outputs\apk\debug\app-debug.apk
+android install --device=<device-serial> app\build\outputs\apk\release\app-release.apk
 ```
+
+### Clone lifecycle and recovery
+
+- A canceled or failed install/uninstall preserves clone metadata. Pending operations remain pending until an OS result arrives; reopening the app reconciles installed Work Profile apps.
+- Removing a user app uninstalls it after Android confirms removal. **Hide System Clone (Keep Data)** only hides a system package; its accounts and data are retained and will return when enabled again.
+- Work-only clones remain visible as **PAUSED** or **UNKNOWN** while their verified profile is unavailable. Resume the sandbox to change or remove them.
+- Invalid metadata is reported without deleting or overwriting the source. Successful legacy migration preserves `clones.json.bak`; normal writes preserve `clones_v2.json.bak`. Repair/restore unreadable metadata before editing clones.
+- Device Dual Apps support and banking-app compatibility depend on the device and application. Untouched APK signatures are not a compatibility guarantee.
+
 ## Documentation
 
 - [Changelog](CHANGELOG.md)
