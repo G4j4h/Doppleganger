@@ -46,18 +46,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Not exported: pinned shortcuts are started with this app's identity, so other apps
+             cannot use the trampoline to launch or unfreeze Work Profile packages. -->
         <activity
             android:name=".shortcut.CloneTrampolineActivity"
             android:excludeFromRecents="true"
-            android:exported="true"
+            android:exported="false"
             android:noHistory="true"
             android:taskAffinity=""
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
-            <intent-filter>
-                <action android:name="com.doppelganger.clone.action.LAUNCH_CLONE" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- Cross-profile Binder bridge enabled ONLY inside the Work Profile -->
         <activity
@@ -142,7 +139,8 @@
             android:name=".provider.ApkProvider"
             android:authorities="com.doppelganger.clone.apkprovider"
             android:exported="false"
-            android:grantUriPermissions="true">
+            android:grantUriPermissions="false">
+            <!-- With grantUriPermissions="false", Android only grants URIs under /exports/. -->
             <grant-uri-permission android:pathPrefix="/exports/" />
         </provider>
     </application>

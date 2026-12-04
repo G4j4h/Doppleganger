@@ -90,4 +90,48 @@ class PackageOperationStoreTest {
         store.receive(result(op.id, PackageInstaller.STATUS_PENDING_USER_ACTION))
         assertEquals(PackageOperationStore.FAILED, store.status(op.id))
     }
+
+    @Test fun abandonedConfirmationExpiresAndStopsBlockingThePackage() {
+        var now = 1_000_000L
+        val clocked = PackageOperationStore(app) { now }
+        val op = clocked.create(pkg, uninstall = false)
+        clocked.receive(result(op.id, PackageInstaller.STATUS_PENDING_USER_ACTION)
+            .putExtra(Intent.EXTRA_INTENT, Intent("system.confirm")))
+        assertNotNull(clocked.consumeConfirmation(op.id)) // Shown, then dismissed with no result.
+        assertEquals(op.id, clocked.pending(pkg, uninstall = false)?.id)
+
+        now += PackageOperationStore.STALE_AFTER_MS + 1
+        assertNull(clocked.pending(pkg, uninstall = false))
+        assertEquals(PackageOperationStore.FAILED, clocked.status(op.id))
+    }
+
+    @Test fun recentRunningOperationIsNotExpired() {
+        var now = 1_000_000L
+        val clocked = PackageOperationStore(app) { now }
+        val op = clocked.create(pkg, uninstall = false)
+        now += PackageOperationStore.STALE_AFTER_MS - 1
+        assertEquals(op.id, clocked.pending(pkg, uninstall = false)?.id)
+    }
+
+    @Test fun expiredFrozenUninstallRestoresFreeze() {
+        var now = 1_000_000L
+        val clocked = PackageOperationStore(app) { now }
+        val admin = CloneAdminReceiver.getComponentName(app)
+        clocked.create(pkg, uninstall = true, wasFrozen = true)
+        now += PackageOperationStore.STALE_AFTER_MS + 1
+        assertNull(clocked.pending(pkg, uninstall = true))
+        assertTrue(dpm.isApplicationHidden(admin, pkg))
+    }
+
+    @Test fun oldFinalResultsArePruned() {
+        var now = 1_000_000L
+        val clocked = PackageOperationStore(app) { now }
+        val op = clocked.create(pkg, uninstall = false)
+        clocked.receive(result(op.id, PackageInstaller.STATUS_SUCCESS))
+        assertEquals(PackageOperationStore.SUCCEEDED, clocked.status(op.id))
+
+        now += PackageOperationStore.RETAIN_RESULT_MS + 1
+        clocked.pending(pkg, uninstall = false)
+        assertNull(clocked.read(op.id))
+    }
 }

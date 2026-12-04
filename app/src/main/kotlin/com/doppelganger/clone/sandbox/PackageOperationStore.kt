@@ -15,7 +15,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /** Durable final results; confirmation Intents never leave the Work Profile. */
-internal class PackageOperationStore(private val context: Context) {
+internal class PackageOperationStore(
+    private val context: Context,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
     private val prefs = context.getSharedPreferences("package_operations", Context.MODE_PRIVATE)
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
 
@@ -32,8 +35,35 @@ internal class PackageOperationStore(private val context: Context) {
     }
 
     fun pending(packageName: String, uninstall: Boolean): Operation? = synchronized(lock) {
+        expireLocked()
         prefs.all.values.filterIsInstance<String>().map { json.decodeFromString<Operation>(it) }
             .firstOrNull { it.packageName == packageName && it.uninstall == uninstall && it.status > SUCCEEDED }
+    }
+
+    /**
+     * Fails operations that can no longer finish (for example a confirmation that was shown and
+     * dismissed without a result), so they stop blocking new work on the same package, and drops
+     * old final results so the store does not grow without limit.
+     */
+    private fun expireLocked() {
+        val now = clock()
+        val all = prefs.all.values.filterIsInstance<String>().map { json.decodeFromString<Operation>(it) }
+        for (op in all) {
+            val age = now - op.createdAt
+            if (op.status > SUCCEEDED && age > STALE_AFTER_MS) {
+                if (!op.uninstall && op.sessionId >= 0) {
+                    runCatching { context.packageManager.packageInstaller.abandonSession(op.sessionId) }
+                }
+                android.util.Log.w("PackageOperationStore", "Expired stuck operation ${op.id} for ${op.packageName}")
+                finish(op, FAILED)
+            }
+        }
+        val expiredResults = all.filter { it.status <= SUCCEEDED && now - it.createdAt > RETAIN_RESULT_MS }
+        if (expiredResults.isNotEmpty()) {
+            val editor = prefs.edit()
+            expiredResults.forEach { editor.remove(it.id.toString()) }
+            check(editor.commit()) { "Could not prune package operations" }
+        }
     }
 
     fun status(id: Int): Int = synchronized(lock) {
@@ -53,7 +83,7 @@ internal class PackageOperationStore(private val context: Context) {
     fun create(packageName: String, uninstall: Boolean, sessionId: Int = -1, wasFrozen: Boolean = false): Operation = synchronized(lock) {
         PackageNameValidator.requireValidPackageName(packageName)
         val id = generateSequence { random.nextInt(Int.MAX_VALUE - 1) + 1 }.first { !prefs.contains(it.toString()) }
-        val op = Operation(id, packageName, uninstall, sessionId, wasFrozen)
+        val op = Operation(id, packageName, uninstall, sessionId, wasFrozen, createdAt = clock())
         save(op)
         op
     }
@@ -127,6 +157,9 @@ internal class PackageOperationStore(private val context: Context) {
         const val RUNNING = 1
         const val NEEDS_CONFIRMATION = 2
         const val EXTRA_OPERATION_ID = "package_operation_id"
+        /** Longer than the Personal side's 10-minute wait, so a live operation is never expired early. */
+        const val STALE_AFTER_MS = 15L * 60L * 1000L
+        const val RETAIN_RESULT_MS = 24L * 60L * 60L * 1000L
         private val lock = Any()
         private val random = SecureRandom()
         private val currentProcess = java.util.UUID.randomUUID().toString()

@@ -6,8 +6,10 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import com.doppelganger.clone.R
+import com.doppelganger.clone.data.FileCloneMetadataStore
 import com.doppelganger.clone.sandbox.AndroidSandboxController
 import com.doppelganger.clone.security.PackageNameValidator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -38,7 +40,7 @@ class CloneTrampolineActivity : ComponentActivity() {
         val controller = AndroidSandboxController(applicationContext)
         lifecycleScope.launch {
             val launched = try {
-                controller.launchPackage(validPkg, autoUnfreeze = true)
+                isKnownClone(validPkg) && controller.launchPackage(validPkg, autoUnfreeze = true)
             } finally {
                 controller.disconnect()
             }
@@ -51,6 +53,15 @@ class CloneTrampolineActivity : ComponentActivity() {
             }
             finish()
         }
+    }
+
+    /** Shortcuts may only start packages Doppelganger has recorded as clones. */
+    private suspend fun isKnownClone(pkg: String): Boolean = try {
+        pkg in FileCloneMetadataStore(filesDir).loadAll()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false // An unreadable store must not widen what shortcuts can launch.
     }
 
     companion object {
