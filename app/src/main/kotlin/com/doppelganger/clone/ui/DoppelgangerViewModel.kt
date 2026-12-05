@@ -9,8 +9,14 @@ import com.doppelganger.clone.model.AppFilter
 import com.doppelganger.clone.model.AppSort
 import com.doppelganger.clone.model.CloneMetadata
 import com.doppelganger.clone.model.InstalledAppInfo
+import com.doppelganger.clone.model.PrivacyPreset
 import com.doppelganger.clone.model.SandboxState
 import com.doppelganger.clone.sandbox.CloneSandboxManager
+import com.doppelganger.clone.sandbox.IdentityResetState
+import com.doppelganger.clone.sandbox.IdentityResetStep
+import com.doppelganger.clone.sandbox.IdentityResetStore
+import com.doppelganger.clone.sandbox.ResetCloneOutcome
+import com.doppelganger.clone.sandbox.ResetCloneSnapshot
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,17 +42,22 @@ data class DoppelgangerUiState(
     val frozenClonedCount: Int = 0,
     val totalClonedBytes: Long = 0L,
     val errorMessage: String? = null,
+    val identityResetState: IdentityResetState? = null,
+    val profileAndroidId: String? = null,
+    val hasWorkAdsSettings: Boolean = false,
 )
 
 sealed interface UiEvent {
     data class ShowMessage(val message: String) : UiEvent
     data class OpenPersonalAppInfo(val packageName: String) : UiEvent
+    data object LaunchProvisioning : UiEvent
 }
 
 class DoppelgangerViewModel(
     private val catalogDataSource: AppCatalogDataSource,
     private val metadataRepo: CloneMetadataRepository,
     private val sandboxManager: CloneSandboxManager,
+    private val resetStore: IdentityResetStore? = null,
 ) : ViewModel() {
 
     private val isLoadingFlow = MutableStateFlow(true)
@@ -57,6 +68,8 @@ class DoppelgangerViewModel(
     private val filterFlow = MutableStateFlow(AppFilter.ALL)
     private val sortFlow = MutableStateFlow(AppSort.NAME_ASC)
     private val errorFlow = MutableStateFlow<String?>(null)
+    private val identityResetFlow = MutableStateFlow<IdentityResetState?>(resetStore?.load())
+    private val profileIdentityFlow = MutableStateFlow<Pair<String?, Boolean>>(null to false)
 
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
@@ -66,9 +79,18 @@ class DoppelgangerViewModel(
         isBusyFlow,
         sandboxStateFlow,
         allAppsFlow,
-        combine(queryFlow, filterFlow, sortFlow, ::Triple).combine(errorFlow) { choices, error -> choices to error }
-    ) { isLoading, isBusy, sandbox, allApps, (choices, error) ->
-        val (query, filter, sort) = choices
+        combine(
+            combine(queryFlow, filterFlow, sortFlow, ::Triple),
+            errorFlow,
+            identityResetFlow,
+            profileIdentityFlow,
+        ) { choices, error, resetState, profileIdentity ->
+            UiExtras(choices, error, resetState, profileIdentity.first, profileIdentity.second)
+        }
+    ) { isLoading, isBusy, sandbox, allApps, extras ->
+        val (query, filter, sort) = extras.choices
+        val error = extras.error
+        val resetState = extras.resetState
         val normalizedQuery = query.trim().lowercase(Locale.ROOT)
 
         val matchingApps = allApps.filter { app ->
@@ -114,6 +136,9 @@ class DoppelgangerViewModel(
             frozenClonedCount = allClones.count { it.isFrozenInSandbox },
             totalClonedBytes = allClones.sumOf { it.totalApkBytes },
             errorMessage = error,
+            identityResetState = resetState,
+            profileAndroidId = extras.profileAndroidId,
+            hasWorkAdsSettings = extras.hasWorkAdsSettings,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -235,6 +260,20 @@ class DoppelgangerViewModel(
         } else _events.tryEmit(UiEvent.OpenPersonalAppInfo(app.packageName))
     }
 
+    fun openAppLocaleSettings(app: InstalledAppInfo) = mutate {
+        if (!ready()) return@mutate
+        if (!sandboxManager.openWorkAppLocaleSettings(app.packageName)) {
+            message("This app does not expose per-app language settings.")
+        }
+    }
+
+    fun openAdsSettings() = mutate {
+        if (!ready()) return@mutate
+        if (!sandboxManager.openWorkAdsSettings()) {
+            message("Advertising ID settings are not available in the Work Sandbox.")
+        }
+    }
+
     fun toggleQuietMode(enabled: Boolean) = mutate {
         if (sandboxStateFlow.value !is SandboxState.Provisioned) return@mutate
         if (!sandboxManager.requestQuietMode(enabled)) message("Grant MODIFY_QUIET_MODE via ADB or toggle Work Apps in Quick Settings.")
@@ -246,9 +285,191 @@ class DoppelgangerViewModel(
         metadataRepo.loadAll()
         if (sandboxManager.destroySandbox()) {
             metadataRepo.clearAll()
+            clearResetState()
             message("Work Sandbox removed.")
             refreshInternal()
         } else message("Work Sandbox removal was not confirmed. Metadata was preserved.")
+    }
+
+    fun clearCloneData(app: InstalledAppInfo) = mutate {
+        if (!ready()) return@mutate
+        if (sandboxManager.clearCloneData(app.packageName)) {
+            if (app.privacyPreset != PrivacyPreset.OFF) {
+                sandboxManager.setPrivacyPreset(app.packageName, app.privacyPreset)
+            }
+            val existing = metadataRepo.loadAll()[app.packageName]
+            metadataRepo.upsert(
+                (existing ?: CloneMetadata(
+                    packageName = app.packageName,
+                    label = app.label,
+                    versionName = app.versionName,
+                    isSystemApp = app.isSystemApp,
+                    isFrozen = app.isFrozenInSandbox,
+                    privacyPreset = app.privacyPreset,
+                )).copy(lastDataResetEpochMs = System.currentTimeMillis())
+            )
+            refreshInternal()
+            message(
+                "Reset app data for ${app.displayCloneName}. ANDROID_ID & Advertising ID are unchanged; use Reset Identity for new IDs."
+            )
+        } else {
+            message("Could not reset data for ${app.displayCloneName}.")
+        }
+    }
+
+    fun setPrivacyPreset(app: InstalledAppInfo, preset: PrivacyPreset) = mutate {
+        if (!ready()) return@mutate
+        if (sandboxManager.setPrivacyPreset(app.packageName, preset)) {
+            val existing = metadataRepo.loadAll()[app.packageName]
+            metadataRepo.upsert(
+                (existing ?: CloneMetadata(
+                    packageName = app.packageName,
+                    label = app.label,
+                    versionName = app.versionName,
+                    isSystemApp = app.isSystemApp,
+                    isFrozen = app.isFrozenInSandbox,
+                )).copy(privacyPreset = preset)
+            )
+            refreshInternal()
+            val detail = if (preset == PrivacyPreset.OFF) {
+                "Privacy preset set to Off for ${app.displayCloneName}. Permissions reset to default; re-grant when the app asks."
+            } else {
+                "Applied ${preset.displayName} privacy preset to ${app.displayCloneName}."
+            }
+            message(detail)
+        } else {
+            message("Could not apply privacy preset to ${app.displayCloneName}.")
+        }
+    }
+
+    fun startIdentityReset() = mutate {
+        if (!ready()) return@mutate
+        val metadataMap = metadataRepo.loadAll()
+        // Snapshot live frozen states + metadata before destroying the profile.
+        val snapshots = allAppsFlow.value
+            .filter { it.isClonedInSandbox && it.isInstalledInPersonal }
+            .map { app ->
+                val meta = metadataMap[app.packageName]
+                ResetCloneSnapshot(
+                    packageName = app.packageName,
+                    label = app.label,
+                    customLabel = meta?.customLabel ?: app.customCloneLabel,
+                    isSystemApp = app.isSystemApp,
+                    wasFrozen = app.isFrozenInSandbox,
+                    privacyPreset = meta?.privacyPreset ?: app.privacyPreset,
+                )
+            }
+        val initial = IdentityResetState(
+            step = IdentityResetStep.DESTROYING,
+            clones = snapshots,
+        )
+        persistResetState(initial)
+        if (!sandboxManager.destroySandbox()) {
+            clearResetState()
+            message("Could not remove the existing Work Sandbox. Identity reset canceled.")
+            return@mutate
+        }
+        val awaiting = initial.copy(step = IdentityResetStep.AWAITING_PROVISION)
+        persistResetState(awaiting)
+        refreshInternal()
+        _events.tryEmit(UiEvent.LaunchProvisioning)
+    }
+
+    fun resumeIdentityReset() = mutate {
+        val current = identityResetFlow.value ?: resetStore?.load() ?: return@mutate
+        when (current.step) {
+            IdentityResetStep.DESTROYING -> {
+                val sandbox = sandboxManager.detectState()
+                sandboxStateFlow.value = sandbox
+                if (sandbox is SandboxState.NotProvisioned) {
+                    persistResetState(current.copy(step = IdentityResetStep.AWAITING_PROVISION))
+                    _events.tryEmit(UiEvent.LaunchProvisioning)
+                } else {
+                    if (sandboxManager.destroySandbox()) {
+                        persistResetState(current.copy(step = IdentityResetStep.AWAITING_PROVISION))
+                        refreshInternal()
+                        _events.tryEmit(UiEvent.LaunchProvisioning)
+                    } else {
+                        message("Previous Work Sandbox is still present. Try again or cancel reset.")
+                    }
+                }
+            }
+            IdentityResetStep.AWAITING_PROVISION -> {
+                val sandbox = sandboxManager.detectState()
+                sandboxStateFlow.value = sandbox
+                if (sandbox is SandboxState.Provisioned && sandbox.isConnected && !sandbox.isQuietModeEnabled) {
+                    runResetReinstallLocked(current.copy(step = IdentityResetStep.REINSTALLING))
+                } else {
+                    _events.tryEmit(UiEvent.LaunchProvisioning)
+                }
+            }
+            IdentityResetStep.REINSTALLING -> {
+                if (!ready()) return@mutate
+                runResetReinstallLocked(current)
+            }
+            IdentityResetStep.COMPLETED -> {
+                clearResetState()
+            }
+        }
+    }
+
+    fun cancelIdentityReset() = mutate {
+        clearResetState()
+        refreshInternal()
+        message("Identity reset canceled.")
+    }
+
+    fun dismissIdentityResetSummary() {
+        clearResetState()
+    }
+
+    private suspend fun runResetReinstallLocked(startState: IdentityResetState) {
+        var state = startState
+        persistResetState(state)
+        for (clone in state.remainingClones) {
+            val outcome = sandboxManager.clonePackageForReset(clone.packageName)
+            when (outcome) {
+                ResetCloneOutcome.SUCCEEDED -> {
+                    metadataRepo.upsert(
+                        CloneMetadata(
+                            packageName = clone.packageName,
+                            customLabel = clone.customLabel,
+                            label = clone.label,
+                            isSystemApp = clone.isSystemApp,
+                            isFrozen = clone.wasFrozen,
+                            privacyPreset = clone.privacyPreset,
+                        )
+                    )
+                    if (clone.privacyPreset != PrivacyPreset.OFF) {
+                        sandboxManager.setPrivacyPreset(clone.packageName, clone.privacyPreset)
+                    }
+                    if (clone.wasFrozen) {
+                        sandboxManager.setPackageFrozen(clone.packageName, true)
+                    }
+                    state = state.copy(restoredPackages = state.restoredPackages + clone.packageName)
+                }
+                ResetCloneOutcome.WAITING_CONFIRMATION -> {
+                    state = state.copy(waitingPackages = state.waitingPackages + clone.packageName)
+                }
+                ResetCloneOutcome.FAILED -> {
+                    state = state.copy(failedPackages = state.failedPackages + clone.packageName)
+                }
+            }
+            persistResetState(state)
+        }
+        val completed = state.copy(step = IdentityResetStep.COMPLETED)
+        persistResetState(completed)
+        refreshInternal()
+    }
+
+    private fun persistResetState(state: IdentityResetState) {
+        resetStore?.save(state)
+        identityResetFlow.value = state
+    }
+
+    private fun clearResetState() {
+        resetStore?.clear()
+        identityResetFlow.value = null
     }
 
     private suspend fun refreshInternal() {
@@ -258,10 +479,32 @@ class DoppelgangerViewModel(
             val sandbox = sandboxManager.detectState()
             if (generation == refreshGeneration) sandboxStateFlow.value = sandbox
             val apps = catalogDataSource.loadCatalog(sandbox)
+            val profileIdentity = if (sandbox is SandboxState.Provisioned &&
+                sandbox.isConnected &&
+                !sandbox.isQuietModeEnabled
+            ) {
+                val androidId = runCatching { sandboxManager.getProfileAndroidId() }.getOrNull()
+                val adsAvailable = runCatching { sandboxManager.hasWorkAdsSettings() }.getOrDefault(false)
+                androidId to adsAvailable
+            } else {
+                null to false
+            }
             if (generation == refreshGeneration) {
                 sandboxStateFlow.value = sandbox
                 allAppsFlow.value = apps
+                profileIdentityFlow.value = profileIdentity
                 errorFlow.value = null
+            }
+            // Auto-advance durable identity reset once the new Work Profile connects.
+            val pendingReset = identityResetFlow.value
+            if (pendingReset != null &&
+                pendingReset.step == IdentityResetStep.AWAITING_PROVISION &&
+                sandbox is SandboxState.Provisioned &&
+                sandbox.isConnected &&
+                !sandbox.isQuietModeEnabled &&
+                !mutationInFlight
+            ) {
+                resumeIdentityReset()
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -280,15 +523,24 @@ class DoppelgangerViewModel(
         super.onCleared()
     }
 
+    private data class UiExtras(
+        val choices: Triple<String, AppFilter, AppSort>,
+        val error: String?,
+        val resetState: IdentityResetState?,
+        val profileAndroidId: String?,
+        val hasWorkAdsSettings: Boolean,
+    )
+
     companion object {
         fun factory(
             catalogDataSource: AppCatalogDataSource,
             metadataRepo: CloneMetadataRepository,
             sandboxManager: CloneSandboxManager,
+            resetStore: IdentityResetStore? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return DoppelgangerViewModel(catalogDataSource, metadataRepo, sandboxManager) as T
+                return DoppelgangerViewModel(catalogDataSource, metadataRepo, sandboxManager, resetStore) as T
             }
         }
     }

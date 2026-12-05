@@ -25,6 +25,7 @@ import com.doppelganger.clone.sandbox.CloneSandboxManager
 import com.doppelganger.clone.sandbox.CloneAgentService
 import com.doppelganger.clone.sandbox.ICloneAgentService
 import com.doppelganger.clone.sandbox.ICloneBridgeCallback
+import com.doppelganger.clone.sandbox.PackageOperationStore
 import com.doppelganger.clone.sandbox.SandboxBridgeActivity
 import com.doppelganger.clone.sandbox.SandboxPackageState
 import com.doppelganger.clone.ui.DoppelgangerViewModel
@@ -146,6 +147,74 @@ class FailurePathRegressionTest {
         assertFalse(result.await())
     }
 
+    // --- Stale agent Binder: Android freezes the idle Work Profile agent; the cached Binder dies. ---
+
+    @Test fun staleBinderReconnectsOnceAndRetriesOnlyTheStartCall() = runTest {
+        val stale = ScriptedAgent(begin = { throw android.os.DeadObjectException() })
+        val fresh = ScriptedAgent(begin = { 42 }, status = { PackageOperationStore.SUCCEEDED })
+        val ctx = trustedHandshakeContext(fresh)
+        val controller = AndroidSandboxController(ctx, dispatcher, operationTimeoutMs = 60_000L)
+        setAgent(controller, stale)
+        assertTrue(controller.removeClone(pkg))
+        assertEquals(1, stale.beginCalls)
+        assertEquals(1, fresh.beginCalls)
+        assertEquals("Exactly one new handshake", 1, ctx.handshakes)
+    }
+
+    @Test fun agentDeathWhileWaitingResumesTheSameOperation() = runTest {
+        val first = ScriptedAgent(begin = { 42 }, status = { throw android.os.DeadObjectException() })
+        val fresh = ScriptedAgent(begin = { 99 }, status = { id -> if (id == 42) PackageOperationStore.SUCCEEDED else PackageOperationStore.FAILED })
+        val ctx = trustedHandshakeContext(fresh)
+        val controller = AndroidSandboxController(ctx, dispatcher, operationTimeoutMs = 60_000L)
+        setAgent(controller, first)
+        assertTrue(controller.removeClone(pkg))
+        assertEquals(1, first.beginCalls)
+        assertEquals("Reconnecting mid-wait must not start a second uninstall", 0, fresh.beginCalls)
+    }
+
+    @Test fun agentDeathWhileWaitingDoesNotStartSecondInstall() = runTest {
+        installApkFixture()
+        val first = ScriptedAgent(install = { 42 }, status = { throw android.os.DeadObjectException() })
+        val fresh = ScriptedAgent(install = { 99 }, status = { id -> if (id == 42) PackageOperationStore.SUCCEEDED else PackageOperationStore.FAILED })
+        val ctx = trustedHandshakeContext(fresh)
+        val controller = AndroidSandboxController(ctx, dispatcher, operationTimeoutMs = 60_000L)
+        setAgent(controller, first)
+        assertTrue(controller.clonePackage(pkg))
+        assertEquals(1, first.installCalls)
+        assertEquals("Reconnecting mid-wait must not stream the APKs again", 0, fresh.installCalls)
+    }
+
+    @Test fun unreachableAgentAfterStaleBinderFailsWithoutRepeatingTheStartCall() = runTest {
+        val stale = ScriptedAgent(begin = { throw android.os.DeadObjectException() })
+        val ctx = trustedHandshakeContext(null) // The bridge never answers.
+        val controller = AndroidSandboxController(ctx, dispatcher, operationTimeoutMs = 60_000L)
+        setAgent(controller, stale)
+        assertFalse(controller.removeClone(pkg))
+        assertEquals(1, stale.beginCalls)
+        assertEquals(1, ctx.handshakes)
+    }
+
+    @Test fun catalogListReconnectsAfterStaleBinder() = runTest {
+        val stale = ScriptedAgent(list = { throw android.os.DeadObjectException() })
+        val fresh = ScriptedAgent(list = { """[{"packageName":"$pkg","label":"Review","versionName":"1","isFrozen":false,"isSystemApp":false}]""" })
+        val ctx = trustedHandshakeContext(fresh)
+        val controller = AndroidSandboxController(ctx, dispatcher)
+        setAgent(controller, stale)
+        assertTrue(pkg in controller.listSandboxPackages())
+        assertEquals(1, ctx.handshakes)
+    }
+
+    /** Answers bridge handshakes as the signed agent in Work Profile user 10. */
+    private fun trustedHandshakeContext(agent: ICloneAgentService?): HandshakeContext {
+        shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_MANAGED_USERS, true)
+        registerActionHandler(app.packageName, SandboxBridgeActivity::class.java.name)
+        val users = app.getSystemService(UserManager::class.java)
+        shadowOf(users).addProfile(0, 10, "Doppelganger", ShadowUserManager.FLAG_MANAGED_PROFILE)
+        val agentUid = 10 * 100000 + Process.myUid() % 100000
+        shadowOf(app.packageManager).setPackagesForUid(agentUid, app.packageName)
+        shadowOf(app).grantPermissions(CloneAgentService.PERMISSION_CROSS_PROFILE_IPC)
+        return HandshakeContext(app, agent, agentUid)
+    }
     private fun installApkFixture() {
         val apk = File(dir, "base.apk").apply { writeText("review fixture") }
         val ai = ApplicationInfo().apply { packageName = pkg; sourceDir = apk.absolutePath; flags = ApplicationInfo.FLAG_INSTALLED }
@@ -209,7 +278,9 @@ class FailurePathRegressionTest {
             { agent.setPackageFrozen(pkg, true) }, { agent.freezePackages(listOf(pkg)) },
             { agent.removeClone(pkg) }, { agent.beginRemoveClone(pkg) },
             { agent.getOperationStatus(42) }, { agent.openAppDetails(pkg) }, { agent.destroySandbox() },
-            { agent.getProtocolVersion() },
+            { agent.getProtocolVersion() }, { agent.clearCloneData(pkg) },
+            { agent.setPrivacyPreset(pkg, 1) }, { agent.getProfileAndroidId() },
+            { agent.hasAdsSettings() }, { agent.hasAppLocaleSettings(pkg) },
         )
         calls.forEach { call -> assertThrows(SecurityException::class.java) { call() } }
     }
@@ -297,8 +368,48 @@ private open class RecordingContext(base: Context) : ContextWrapper(base) {
     override fun startActivity(intent: Intent) { started.add(intent) }
 }
 
+private class HandshakeContext(base: Context, private val agent: ICloneAgentService?, private val agentUid: Int) : RecordingContext(base) {
+    var handshakes = 0
+    override fun startActivity(intent: Intent) {
+        super.startActivity(intent)
+        val callback = intent.getBundleExtra(SandboxBridgeActivity.EXTRA_BUNDLE)?.getBinder(SandboxBridgeActivity.KEY_CALLBACK_BINDER) ?: return
+        handshakes++
+        if (agent == null) return
+        ShadowBinder.setCallingUid(agentUid)
+        try { ICloneBridgeCallback.Stub.asInterface(callback).onAgentConnected(agent.asBinder()) }
+        finally { ShadowBinder.setCallingUid(Process.myUid()) }
+    }
+}
+
+private class ScriptedAgent(
+    private val begin: (String?) -> Int = { -1 },
+    private val install: () -> Int = { -1 },
+    private val status: (Int) -> Int = { PackageOperationStore.FAILED },
+    private val list: () -> String = { "[]" },
+) : ICloneAgentService.Stub() {
+    var beginCalls = 0
+    var installCalls = 0
+    override fun getProtocolVersion() = CloneAgentService.PROTOCOL_VERSION
+    override fun beginRemoveClone(packageName: String?): Int { beginCalls++; return begin(packageName) }
+    override fun getOperationStatus(operationId: Int) = status(operationId)
+    override fun listInstalledPackagesJson() = list()
+    override fun clonePackage(packageName: String?) = false
+    override fun cloneFromApks(packageName: String?, apkFds: Array<out ParcelFileDescriptor>?, apkNames: Array<out String>?): Int { installCalls++; return install() }
+    override fun launchPackage(packageName: String?, autoUnfreeze: Boolean) = true
+    override fun setPackageFrozen(packageName: String?, frozen: Boolean) = true
+    override fun freezePackages(packageNames: MutableList<String>?) = 0
+    override fun removeClone(packageName: String?) = true
+    override fun openAppDetails(packageName: String?) = true
+    override fun destroySandbox() {}
+    override fun clearCloneData(packageName: String?) = true
+    override fun setPrivacyPreset(packageName: String?, presetCode: Int) = true
+    override fun getProfileAndroidId() = "test_android_id"
+    override fun hasAdsSettings() = false
+    override fun hasAppLocaleSettings(packageName: String?) = false
+}
+
 private class FakeAgent : ICloneAgentService.Stub() {
-    override fun getProtocolVersion() = 1
+    override fun getProtocolVersion() = CloneAgentService.PROTOCOL_VERSION
     var installResult = 0
     var operationStatus = 0
     override fun beginRemoveClone(packageName: String?) = 42
@@ -312,6 +423,11 @@ private class FakeAgent : ICloneAgentService.Stub() {
     override fun removeClone(packageName: String?) = true
     override fun openAppDetails(packageName: String?) = true
     override fun destroySandbox() {}
+    override fun clearCloneData(packageName: String?) = true
+    override fun setPrivacyPreset(packageName: String?, presetCode: Int) = true
+    override fun getProfileAndroidId() = "test_android_id"
+    override fun hasAdsSettings() = false
+    override fun hasAppLocaleSettings(packageName: String?) = false
 }
 
 private class FakeSandbox(private val paused: Boolean = false) : CloneSandboxManager {

@@ -7,6 +7,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Binder
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -15,7 +16,12 @@ import android.os.Process
 import android.os.UserManager
 import android.provider.Settings
 import android.util.Log
+import com.doppelganger.clone.model.PrivacyPreset
 import com.doppelganger.clone.security.PackageNameValidator
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -43,7 +49,7 @@ class CloneAgentService : Service() {
         override fun getProtocolVersion(): Int {
             enforceTrustedCrossProfileCaller()
             requireProfileOwnerDpm()
-            return 1
+            return PROTOCOL_VERSION
         }
 
         override fun listInstalledPackagesJson(): String {
@@ -279,6 +285,102 @@ class CloneAgentService : Service() {
                 runCatching { dpm.wipeData(0) }
             }
         }
+
+        override fun clearCloneData(packageName: String?): Boolean {
+            enforceTrustedCrossProfileCaller()
+            val pkg = PackageNameValidator.requireValidPackageName(packageName)
+            if (pkg == this@CloneAgentService.packageName) return false
+            val dpm = requireProfileOwnerDpm()
+            val admin = CloneAdminReceiver.getComponentName(this@CloneAgentService)
+            val wasFrozen = runCatching { dpm.isApplicationHidden(admin, pkg) }.getOrDefault(false)
+            val executor = Executors.newSingleThreadExecutor()
+            return try {
+                if (wasFrozen) {
+                    runCatching { dpm.setApplicationHidden(admin, pkg, false) }
+                }
+                val latch = CountDownLatch(1)
+                val succeeded = AtomicBoolean(false)
+                dpm.clearApplicationUserData(admin, pkg, executor) { _, ok ->
+                    succeeded.set(ok)
+                    latch.countDown()
+                }
+                latch.await(15, TimeUnit.SECONDS) && succeeded.get()
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to clear data for $pkg", e)
+                false
+            } finally {
+                executor.shutdown()
+                if (wasFrozen) {
+                    runCatching { dpm.setApplicationHidden(admin, pkg, true) }
+                }
+            }
+        }
+
+        override fun setPrivacyPreset(packageName: String?, presetCode: Int): Boolean {
+            enforceTrustedCrossProfileCaller()
+            val pkg = PackageNameValidator.requireValidPackageName(packageName)
+            if (pkg == this@CloneAgentService.packageName) return false
+            val preset = PrivacyPreset.fromCode(presetCode) ?: return false
+            val dpm = requireProfileOwnerDpm()
+            val admin = CloneAdminReceiver.getComponentName(this@CloneAgentService)
+            val sdkInt = Build.VERSION.SDK_INT
+            val requested = runCatching {
+                packageManager.getPackageInfo(
+                    pkg,
+                    PackageManager.GET_PERMISSIONS or PackageManager.MATCH_UNINSTALLED_PACKAGES,
+                ).requestedPermissions?.toSet()
+            }.getOrNull() ?: emptySet()
+
+            val toDeny = PrivacyPermissions.permissionsFor(preset, sdkInt).intersect(requested)
+            val toReset = (PrivacyPermissions.allManagedPermissions(sdkInt) - toDeny).intersect(requested)
+
+            return runCatching {
+                for (perm in toDeny) {
+                    runCatching {
+                        dpm.setPermissionGrantState(
+                            admin,
+                            pkg,
+                            perm,
+                            DevicePolicyManager.PERMISSION_GRANT_STATE_DENIED,
+                        )
+                    }
+                }
+                for (perm in toReset) {
+                    runCatching {
+                        dpm.setPermissionGrantState(
+                            admin,
+                            pkg,
+                            perm,
+                            DevicePolicyManager.PERMISSION_GRANT_STATE_DEFAULT,
+                        )
+                    }
+                }
+                true
+            }.onFailure {
+                Log.e(TAG, "Failed to apply privacy preset $preset for $pkg", it)
+            }.getOrDefault(false)
+        }
+
+        override fun getProfileAndroidId(): String {
+            enforceTrustedCrossProfileCaller()
+            requireProfileOwnerDpm()
+            return runCatching {
+                Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+            }.getOrDefault("")
+        }
+
+        override fun hasAdsSettings(): Boolean {
+            enforceTrustedCrossProfileCaller()
+            requireProfileOwnerDpm()
+            return SandboxBridgeActivity.resolveAdsSettingsIntent(packageManager) != null
+        }
+
+        override fun hasAppLocaleSettings(packageName: String?): Boolean {
+            enforceTrustedCrossProfileCaller()
+            val pkg = PackageNameValidator.requireValidPackageName(packageName)
+            requireProfileOwnerDpm()
+            return SandboxBridgeActivity.resolveAppLocaleIntent(packageManager, pkg) != null
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -305,6 +407,7 @@ class CloneAgentService : Service() {
 
     companion object {
         private const val TAG = "CloneAgentService"
+        const val PROTOCOL_VERSION = 2
         const val PERMISSION_CROSS_PROFILE_IPC =
             "com.doppelganger.clone.permission.CROSS_PROFILE_IPC"
         val IGNORED_INFRA_PACKAGES = setOf(

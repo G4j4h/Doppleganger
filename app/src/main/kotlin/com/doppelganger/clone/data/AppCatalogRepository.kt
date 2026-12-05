@@ -119,6 +119,9 @@ class AndroidAppCatalogRepository(
                             cloneCreatedEpochMs = meta?.createdEpochMs,
                             isSandboxStateKnown = sandboxKnown,
                             isSandboxPaused = isQuietProvisioned,
+                            privacyPreset = meta?.privacyPreset ?: com.doppelganger.clone.model.PrivacyPreset.OFF,
+                            lastDataResetEpochMs = meta?.lastDataResetEpochMs,
+                            appLocale = meta?.appLocale,
                         )
                     )
                 }
@@ -141,6 +144,9 @@ class AndroidAppCatalogRepository(
                             isFrozenInSandbox = sandboxEntry.isFrozen,
                             customCloneLabel = meta?.customLabel,
                             cloneCreatedEpochMs = meta?.createdEpochMs,
+                            privacyPreset = meta?.privacyPreset ?: com.doppelganger.clone.model.PrivacyPreset.OFF,
+                            lastDataResetEpochMs = meta?.lastDataResetEpochMs,
+                            appLocale = meta?.appLocale,
                         )
                     )
                 }
@@ -155,6 +161,9 @@ class AndroidAppCatalogRepository(
                             isFrozenInSandbox = meta.isFrozen, customCloneLabel = meta.customLabel,
                             cloneCreatedEpochMs = meta.createdEpochMs, isSandboxStateKnown = false,
                             isSandboxPaused = isQuietProvisioned,
+                            privacyPreset = meta.privacyPreset,
+                            lastDataResetEpochMs = meta.lastDataResetEpochMs,
+                            appLocale = meta.appLocale,
                         ))
                     }
                 }

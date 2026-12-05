@@ -34,7 +34,7 @@ Reports:
 - **`ApkExporterAndProviderTest` (Robolectric)** — Verifies single `.apk` and multi-split `.apks` ZIP export, `ApkProvider` `projection` column filtering, read-only enforcement, and canonical path traversal blocking.
 - **`DoppelgangerScreenTest` (Robolectric + Compose Test Rule)** — Verifies `NotProvisioned` -> `Provisioned` UI transitions, cloning, freezing, bottom-sheet action reachability, and search empty states using `FakeSandboxManager` and `FakeCatalogDataSource`.
 
-- **`FailurePathRegressionTest`** — Preserved corrupt metadata; canceled/pending install and uninstall; untrusted Binder callback; foreign paused profile; Work-only catalog; stale refresh and duplicate install prevention; declared Quiet Mode permission.
+- **`FailurePathRegressionTest`** — Preserved corrupt metadata; canceled/pending install and uninstall; untrusted Binder callback; stale agent Binder reconnect; foreign paused profile; Work-only catalog; stale refresh and duplicate install prevention; declared Quiet Mode permission.
 - **`PackageOperationStoreTest`** — Durable final OS results, missing-package rejection, one-use confirmation, canceled uninstall freeze restoration, late-result handling, expiry of stuck operations, and pruning of old results.
 - **`CloneTrampolineActivityTest`** — Pinned-shortcut trampoline launches only packages recorded in clone metadata.
 - **`SystemCloneConsentTest`** — System-clone retention disclosure and explicit confirmation semantics. Robolectric native dialog positioning is not visual verification.

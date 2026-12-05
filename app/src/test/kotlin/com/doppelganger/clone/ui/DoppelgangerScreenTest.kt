@@ -6,11 +6,14 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import com.doppelganger.clone.data.AppCatalogDataSource
 import com.doppelganger.clone.data.FileCloneMetadataStore
@@ -112,8 +115,8 @@ class DoppelgangerScreenTest {
         // Tapping clone card opens full action sheet (fixes v1 unreachable menu bug!)
         composeRule.onNodeWithTag("clone_card_org.telegram.messenger").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Pin Home Screen Shortcut").assertIsDisplayed()
-        composeRule.onNodeWithText("Rename Clone").assertIsDisplayed()
+        composeRule.onNodeWithText("Pin Home Screen Shortcut").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Rename Clone").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -150,6 +153,97 @@ class DoppelgangerScreenTest {
         composeRule.onNodeWithTag("search_input").performTextInput("zzzz_nonexistent_pkg")
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("empty_state_card").assertIsDisplayed()
+    }
+
+    @Test
+    fun `shows reset identity warning, per-clone reset data dialog, and privacy preset warning`() {
+        fakeSandbox.isProvisioned = true
+        fakeSandbox.cloned["org.telegram.messenger"] = SandboxPackageState(
+            packageName = "org.telegram.messenger",
+            label = "Telegram",
+            versionName = "11.0",
+            isFrozen = false,
+            isSystemApp = false,
+        )
+        viewModel.refresh()
+
+        composeRule.setContent {
+            val state by viewModel.uiState.collectAsState()
+            DoppelgangerTheme {
+                DoppelgangerScreen(
+                    state = state,
+                    snackbarHostState = remember { SnackbarHostState() },
+                    iconCache = null,
+                    onSearchChange = viewModel::onSearchQueryChange,
+                    onFilterChange = viewModel::onFilterChange,
+                    onToggleSort = viewModel::onToggleSort,
+                    onRefresh = viewModel::refresh,
+                    onStartProvisioning = {},
+                    onRequestCrossProfileConsent = {},
+                    onOpenSystemWorkSettings = {},
+                    onToggleQuietMode = viewModel::toggleQuietMode,
+                    onCloneApp = viewModel::cloneApp,
+                    onLaunchClone = viewModel::launchClone,
+                    onSetCloneFrozen = viewModel::setCloneFrozen,
+                    onFreezeAllClones = viewModel::freezeAllClones,
+                    onPinShortcut = {},
+                    onExportApk = {},
+                    onOpenAppInfo = viewModel::openAppDetails,
+                    onRenameClone = viewModel::renameClone,
+                    onRemoveClone = viewModel::removeClone,
+                    onClearCloneData = viewModel::clearCloneData,
+                    onSetPrivacyPreset = viewModel::setPrivacyPreset,
+                    onStartIdentityReset = viewModel::startIdentityReset,
+                    onResumeIdentityReset = viewModel::resumeIdentityReset,
+                    onCancelIdentityReset = viewModel::cancelIdentityReset,
+                    onDismissIdentityResetSummary = viewModel::dismissIdentityResetSummary,
+                    onDestroySandbox = viewModel::destroySandbox,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Sandbox -> Identity Inspector & Reset Identity warning dialog
+        composeRule.onNodeWithTag("sandbox_settings_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("identity_inspector_button")
+            .performSemanticsAction(SemanticsActions.OnClick) { it() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("inspector_android_id").assertExists()
+        composeRule.onNodeWithTag("inspector_shared_note").assertExists()
+        composeRule.onNodeWithText("Close").performSemanticsAction(SemanticsActions.OnClick) { it() }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sandbox_settings_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("reset_identity_button").performSemanticsAction(SemanticsActions.OnClick) { it() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Reset Sandbox Identity?").assertExists()
+        composeRule.onNodeWithText("Cancel").performSemanticsAction(SemanticsActions.OnClick) { it() }
+        composeRule.waitForIdle()
+
+        // 2. Clone sheet -> Privacy Preset picker & e-wallet/banking warning
+        composeRule.onNodeWithTag("clone_card_org.telegram.messenger").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Privacy Preset (Off)").performScrollTo()
+            .performSemanticsAction(SemanticsActions.OnClick) { it() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("privacy_preset_warning").assertExists()
+        composeRule.onNodeWithText("Standard").performSemanticsAction(SemanticsActions.OnClick) { it() }
+        composeRule.onNodeWithTag("apply_privacy_preset_button")
+            .performSemanticsAction(SemanticsActions.OnClick) { it() }
+        composeRule.waitForIdle()
+
+        // 3. Clone sheet -> Per-clone Reset App Data dialog
+        composeRule.onNodeWithTag("clone_card_org.telegram.messenger").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Reset App Data").performScrollTo()
+            .performSemanticsAction(SemanticsActions.OnClick) { it() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Reset App Data?").assertExists()
+        composeRule.onNodeWithTag("confirm_reset_data_button")
+            .performSemanticsAction(SemanticsActions.OnClick) { it() }
+        composeRule.waitForIdle()
     }
 }
 
@@ -199,6 +293,13 @@ private class FakeSandboxManager : CloneSandboxManager {
     }
 
     override suspend fun removeClone(packageName: String): Boolean = cloned.remove(packageName) != null
+    override suspend fun clearCloneData(packageName: String): Boolean = packageName in cloned
+    override suspend fun setPrivacyPreset(
+        packageName: String,
+        preset: com.doppelganger.clone.model.PrivacyPreset,
+    ): Boolean = packageName in cloned
+    override suspend fun getProfileAndroidId(): String = "fake_work_android_id"
+    override suspend fun hasWorkAdsSettings(): Boolean = true
     override suspend fun openWorkAppDetails(packageName: String): Boolean = true
     override suspend fun requestQuietMode(enabled: Boolean): Boolean = true
     override suspend fun destroySandbox(): Boolean {

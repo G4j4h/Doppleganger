@@ -7,6 +7,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -133,5 +134,61 @@ class PackageOperationStoreTest {
         now += PackageOperationStore.RETAIN_RESULT_MS + 1
         clocked.pending(pkg, uninstall = false)
         assertNull(clocked.read(op.id))
+    }
+
+    // --- Agent process death: the status PendingIntent survives, in-memory confirmations do not. ---
+
+    private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+
+    /** Rewrites [id] as if a previous agent process had created it. */
+    private fun fromDeadProcess(id: Int) {
+        val prefs = app.getSharedPreferences("package_operations", 0)
+        val op = json.decodeFromString(PackageOperationStore.Operation.serializer(), prefs.getString(id.toString(), null)!!)
+        prefs.edit().putString(id.toString(), json.encodeToString(PackageOperationStore.Operation.serializer(), op.copy(processToken = "dead"))).commit()
+    }
+
+    @Test fun installFinishedInOsBeforeAgentRestartIsSuccessNotRecommit() {
+        val op = store.create(pkg, uninstall = false, sessionId = 77)
+        fromDeadProcess(op.id)
+        assertEquals(PackageOperationStore.SUCCEEDED, PackageOperationStore(app).status(op.id))
+    }
+
+    @Test fun uninstallFinishedInOsBeforeAgentRestartIsSuccess() {
+        val op = store.create("com.example.goneafterdeath", uninstall = true)
+        fromDeadProcess(op.id)
+        assertEquals(PackageOperationStore.SUCCEEDED, PackageOperationStore(app).status(op.id))
+    }
+
+    @Test fun shownConfirmationIsNotReissuedAfterAgentRestart() {
+        val op = store.create(pkg, uninstall = true)
+        store.receive(result(op.id, PackageInstaller.STATUS_PENDING_USER_ACTION).putExtra(Intent.EXTRA_INTENT, Intent("system.confirm")))
+        assertNotNull(store.consumeConfirmation(op.id))
+        fromDeadProcess(op.id)
+        val restarted = PackageOperationStore(app)
+        assertEquals("The user may still see the first dialog; wait for its result", PackageOperationStore.NEEDS_CONFIRMATION, restarted.status(op.id))
+        assertEquals(PackageOperationStore.NEEDS_CONFIRMATION, restarted.status(op.id))
+    }
+
+    @Test fun uncommittedInstallFailsAfterAgentRestart() {
+        val op = store.create("com.example.neverinstalled", uninstall = false, sessionId = 77)
+        fromDeadProcess(op.id)
+        assertEquals(PackageOperationStore.FAILED, PackageOperationStore(app).status(op.id))
+        assertNull(store.pending("com.example.neverinstalled", uninstall = false))
+    }
+
+    @Test fun lostUnshownInstallConfirmationFailsSoCloneCanBeRetried() {
+        val op = store.create("com.example.neverinstalled", uninstall = false, sessionId = 77)
+        store.receive(result(op.id, PackageInstaller.STATUS_PENDING_USER_ACTION).putExtra(Intent.EXTRA_INTENT, Intent("system.confirm")))
+        fromDeadProcess(op.id)
+        assertEquals(PackageOperationStore.FAILED, PackageOperationStore(app).status(op.id))
+    }
+
+    @Test fun lostUnshownUninstallConfirmationIsRequestedAgain() {
+        val op = store.create(pkg, uninstall = true)
+        store.receive(result(op.id, PackageInstaller.STATUS_PENDING_USER_ACTION).putExtra(Intent.EXTRA_INTENT, Intent("system.confirm")))
+        fromDeadProcess(op.id)
+        val restarted = PackageOperationStore(app)
+        assertEquals(PackageOperationStore.RUNNING, restarted.status(op.id))
+        assertNull("The old process's confirmation must not be shown", restarted.consumeConfirmation(op.id))
     }
 }

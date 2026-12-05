@@ -8,6 +8,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteOpenHelper
 import android.os.Bundle
+import android.provider.Settings
+import android.util.Log
 import android.widget.EditText
 import android.widget.TextView
 
@@ -15,6 +17,7 @@ class FixtureActivity : Activity() {
     private lateinit var preferences: SharedPreferences
     private lateinit var database: MarkerDatabase
     private lateinit var markerInput: EditText
+    private lateinit var androidIdValue: TextView
     private lateinit var preferenceValue: TextView
     private lateinit var databaseValue: TextView
     private lateinit var status: TextView
@@ -26,12 +29,17 @@ class FixtureActivity : Activity() {
         preferences = getSharedPreferences("fixture_preferences", MODE_PRIVATE)
         database = MarkerDatabase(this)
         markerInput = findViewById(R.id.marker_input)
+        androidIdValue = findViewById(R.id.android_id_value)
         preferenceValue = findViewById(R.id.preference_value)
         databaseValue = findViewById(R.id.database_value)
         status = findViewById(R.id.storage_status)
 
         findViewById<TextView>(R.id.fixture_build).text =
             getString(R.string.fixture_build, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+        val androidId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
+            ?: getString(R.string.marker_unavailable)
+        androidIdValue.text = getString(R.string.android_id_value, androidId)
+        Log.i("FixtureActivity", "ANDROID_ID=$androidId")
         findViewById<TextView>(R.id.save_preference).setOnClickListener {
             val saved = preferences.edit().putString(MARKER_KEY, markerInput.text.toString()).commit()
             readStorage()

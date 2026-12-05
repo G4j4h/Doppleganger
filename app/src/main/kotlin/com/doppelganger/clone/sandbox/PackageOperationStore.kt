@@ -28,6 +28,8 @@ internal class PackageOperationStore(
         val sessionId: Int = -1, val wasFrozen: Boolean = false,
         val status: Int = RUNNING, val createdAt: Long = System.currentTimeMillis(),
         val processToken: String = currentProcess,
+        /** Set once the system confirmation was started, so it is never shown a second time. */
+        val confirmationShown: Boolean = false,
     )
 
     fun read(id: Int): Operation? = synchronized(lock) {
@@ -67,17 +69,39 @@ internal class PackageOperationStore(
     }
 
     fun status(id: Int): Int = synchronized(lock) {
-        var op = read(id) ?: return@synchronized FAILED
-        if (op.status > SUCCEEDED && op.processToken != currentProcess) {
-            // Reattach the status receiver after process death; never trust a missing in-memory Intent.
-            op = op.copy(status = RUNNING, processToken = currentProcess)
-            save(op)
-            try {
-                if (op.uninstall) context.packageManager.packageInstaller.uninstall(op.packageName, callback(op).intentSender)
-                else context.packageManager.packageInstaller.openSession(op.sessionId).use { it.commit(callback(op).intentSender) }
-            } catch (_: Exception) { finish(op, FAILED) }
-        }
+        val op = read(id) ?: return@synchronized FAILED
+        if (op.status > SUCCEEDED && op.processToken != currentProcess) reattachLocked(op)
         read(id)?.status ?: FAILED
+    }
+
+    /**
+     * The agent process died while [op] was open. The status PendingIntent is held by the system
+     * and still delivers the OS result, so only the in-memory confirmation Intent can be lost.
+     * Never re-issue work the OS already finished, or a confirmation the user may still see.
+     */
+    private fun reattachLocked(op: Operation) {
+        confirmations.remove(op.id)
+        val installer = context.packageManager.packageInstaller
+        when {
+            completedInOs(op) -> finish(op, SUCCEEDED)
+            !op.uninstall && op.status == RUNNING &&
+                runCatching { installer.getSessionInfo(op.sessionId)?.isCommitted }.getOrNull() != true -> {
+                // The process died before commit, so no result will ever arrive.
+                runCatching { installer.abandonSession(op.sessionId) }
+                finish(op, FAILED)
+            }
+            op.status == RUNNING || op.confirmationShown -> save(op.copy(processToken = currentProcess))
+            op.uninstall -> {
+                val fresh = op.copy(status = RUNNING, processToken = currentProcess)
+                save(fresh)
+                try { installer.uninstall(op.packageName, callback(fresh).intentSender) } catch (_: Exception) { finish(fresh, FAILED) }
+            }
+            else -> {
+                // A committed session's lost confirmation cannot be fetched again; free it so Clone can be retried.
+                runCatching { installer.abandonSession(op.sessionId) }
+                finish(op, FAILED)
+            }
+        }
     }
 
     fun create(packageName: String, uninstall: Boolean, sessionId: Int = -1, wasFrozen: Boolean = false): Operation = synchronized(lock) {
@@ -112,7 +136,7 @@ internal class PackageOperationStore(
             if (confirmation == null) finish(op, FAILED)
             else {
                 confirmations[id] = confirmation
-                save(op.copy(status = NEEDS_CONFIRMATION))
+                save(op.copy(status = NEEDS_CONFIRMATION, confirmationShown = false))
             }
         } else {
             finish(op, if (status == PackageInstaller.STATUS_SUCCESS && completedInOs(op)) SUCCEEDED else FAILED)
@@ -149,7 +173,11 @@ internal class PackageOperationStore(
         callback(op).cancel()
     }
 
-    fun consumeConfirmation(id: Int): Intent? = synchronized(lock) { confirmations.remove(id) }
+    fun consumeConfirmation(id: Int): Intent? = synchronized(lock) {
+        val confirmation = confirmations.remove(id) ?: return@synchronized null
+        read(id)?.let { save(it.copy(confirmationShown = true)) }
+        confirmation
+    }
 
     companion object {
         const val FAILED = -1

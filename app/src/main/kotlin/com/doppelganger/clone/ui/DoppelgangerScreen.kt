@@ -1,5 +1,8 @@
 package com.doppelganger.clone.ui
 
+import android.os.Build
+import java.text.DateFormat
+import java.util.Date
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -41,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -49,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,7 +74,10 @@ import com.doppelganger.clone.data.AppIconCache
 import com.doppelganger.clone.model.AppFilter
 import com.doppelganger.clone.model.AppSort
 import com.doppelganger.clone.model.InstalledAppInfo
+import com.doppelganger.clone.model.PrivacyPreset
 import com.doppelganger.clone.model.SandboxState
+import com.doppelganger.clone.sandbox.IdentityResetState
+import com.doppelganger.clone.sandbox.IdentityResetStep
 import com.doppelganger.clone.util.FormatUtils
 
 private val CardShape = RoundedCornerShape(16.dp)
@@ -99,15 +107,27 @@ fun DoppelgangerScreen(
     onPinShortcut: (InstalledAppInfo) -> Unit,
     onExportApk: (InstalledAppInfo) -> Unit,
     onOpenAppInfo: (InstalledAppInfo) -> Unit,
+    onOpenAppLocaleSettings: (InstalledAppInfo) -> Unit = {},
+    onOpenAdsSettings: () -> Unit = {},
     onRenameClone: (InstalledAppInfo, String) -> Unit,
     onRemoveClone: (InstalledAppInfo) -> Unit,
+    onClearCloneData: (InstalledAppInfo) -> Unit = {},
+    onSetPrivacyPreset: (InstalledAppInfo, PrivacyPreset) -> Unit = { _, _ -> },
+    onStartIdentityReset: () -> Unit = {},
+    onResumeIdentityReset: () -> Unit = {},
+    onCancelIdentityReset: () -> Unit = {},
+    onDismissIdentityResetSummary: () -> Unit = {},
     onDestroySandbox: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var selectedSheetApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
     var renameDialogApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
     var deleteDialogApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
+    var resetDataDialogApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
+    var privacyPresetDialogApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
     var showSandboxInfoDialog by rememberSaveable { mutableStateOf(false) }
+    var showIdentityInspector by rememberSaveable { mutableStateOf(false) }
+    var showResetIdentityConfirm by rememberSaveable { mutableStateOf(false) }
     var showDestroySandboxConfirm by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
@@ -181,6 +201,18 @@ fun DoppelgangerScreen(
             if (state.isBusy) {
                 item(key = "busy_bar", contentType = "busy_bar") {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+
+            state.identityResetState?.let { resetState ->
+                item(key = "identity_reset_banner", contentType = "identity_reset_banner") {
+                    IdentityResetBannerCard(
+                        resetState = resetState,
+                        isBusy = state.isBusy,
+                        onResume = onResumeIdentityReset,
+                        onCancel = onCancelIdentityReset,
+                        onDismissSummary = onDismissIdentityResetSummary,
+                    )
                 }
             }
 
@@ -357,6 +389,7 @@ fun DoppelgangerScreen(
         val app = (state.clonedApps + state.availableApps).firstOrNull { it.packageName == selected.packageName } ?: selected
         ModalBottomSheet(
             onDismissRequest = { selectedSheetApp = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
             AppActionsBottomSheet(
                 app = app,
@@ -386,9 +419,21 @@ fun DoppelgangerScreen(
                     selectedSheetApp = null
                     onOpenAppInfo(app)
                 },
+                onOpenAppLocaleSettings = {
+                    selectedSheetApp = null
+                    onOpenAppLocaleSettings(app)
+                },
                 onOpenSystemDualApps = {
                     selectedSheetApp = null
                     onOpenSystemDualApps()
+                },
+                onOpenPrivacyPreset = {
+                    selectedSheetApp = null
+                    privacyPresetDialogApp = app
+                },
+                onResetCloneData = {
+                    selectedSheetApp = null
+                    resetDataDialogApp = app
                 },
                 onRenameClone = {
                     selectedSheetApp = null
@@ -465,17 +510,112 @@ fun DoppelgangerScreen(
         )
     }
 
+    resetDataDialogApp?.let { app ->
+        AlertDialog(
+            onDismissRequest = { resetDataDialogApp = null },
+            title = { Text("Reset App Data?") },
+            text = {
+                Text(
+                    "This deletes all sign-ins, cookies, and files for ${app.displayCloneName} inside the Work Sandbox. " +
+                        "ANDROID_ID and Advertising ID do not change; use Sandbox → Reset Identity for new profile IDs."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onClearCloneData(app)
+                        resetDataDialogApp = null
+                    },
+                    modifier = Modifier.testTag("confirm_reset_data_button"),
+                ) {
+                    Text("Reset Data")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { resetDataDialogApp = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    privacyPresetDialogApp?.let { app ->
+        PrivacyPresetDialog(
+            app = app,
+            onDismiss = { privacyPresetDialogApp = null },
+            onSelect = { preset ->
+                onSetPrivacyPreset(app, preset)
+                privacyPresetDialogApp = null
+            },
+        )
+    }
+
     if (showSandboxInfoDialog) {
         SandboxInfoDialog(
             sandboxState = state.sandboxState,
+            hasWorkAdsSettings = state.hasWorkAdsSettings,
             onDismiss = { showSandboxInfoDialog = false },
+            onOpenIdentityInspector = {
+                showSandboxInfoDialog = false
+                showIdentityInspector = true
+            },
+            onOpenAdsSettings = {
+                showSandboxInfoDialog = false
+                onOpenAdsSettings()
+            },
             onOpenSystemDualApps = {
                 showSandboxInfoDialog = false
                 onOpenSystemDualApps()
             },
+            onRequestResetIdentity = {
+                showSandboxInfoDialog = false
+                showResetIdentityConfirm = true
+            },
             onRequestDestroySandbox = {
                 showSandboxInfoDialog = false
                 showDestroySandboxConfirm = true
+            },
+        )
+    }
+
+    if (showIdentityInspector) {
+        IdentityInspectorDialog(
+            profileAndroidId = state.profileAndroidId,
+            clonedApps = state.clonedApps,
+            hasWorkAdsSettings = state.hasWorkAdsSettings,
+            onOpenAdsSettings = {
+                showIdentityInspector = false
+                onOpenAdsSettings()
+            },
+            onDismiss = { showIdentityInspector = false },
+        )
+    }
+
+    if (showResetIdentityConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetIdentityConfirm = false },
+            title = { Text("Reset Sandbox Identity?") },
+            text = {
+                Text(
+                    "All clone data, sign-ins, and files in the Work Sandbox will be permanently deleted and cannot be restored. " +
+                        "Doppelganger will remove the old profile, guide you to create a fresh Work Profile (new ANDROID_ID & Advertising ID), and reinstall your clones."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetIdentityConfirm = false
+                        onStartIdentityReset()
+                    },
+                    modifier = Modifier.testTag("confirm_reset_identity_button"),
+                ) {
+                    Text("Reset Identity")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetIdentityConfirm = false }) {
+                    Text("Cancel")
+                }
             },
         )
     }
@@ -903,7 +1043,10 @@ private fun AppActionsBottomSheet(
     onCloneNow: () -> Unit,
     onExportApk: () -> Unit,
     onOpenAppInfo: () -> Unit,
+    onOpenAppLocaleSettings: () -> Unit,
     onOpenSystemDualApps: () -> Unit,
+    onOpenPrivacyPreset: () -> Unit,
+    onResetCloneData: () -> Unit,
     onRenameClone: () -> Unit,
     onRemoveClone: () -> Unit,
     isBusy: Boolean = false,
@@ -950,6 +1093,25 @@ private fun AppActionsBottomSheet(
                 headlineContent = { Text("Pin Home Screen Shortcut") },
                 supportingContent = { Text("Creates a badged launcher shortcut with auto-unfreeze") },
                 modifier = Modifier.clickable(onClick = onPinShortcut),
+            )
+            ListItem(
+                headlineContent = { Text("Privacy Preset (${app.privacyPreset.displayName})") },
+                supportingContent = { Text("Deny sensitive permissions inside the Work Sandbox") },
+                modifier = Modifier.clickable(enabled = canControl, onClick = onOpenPrivacyPreset),
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ListItem(
+                    headlineContent = { Text("App Language") },
+                    supportingContent = {
+                        Text("Opens per-app language settings inside the Work Sandbox (if supported by the app)")
+                    },
+                    modifier = Modifier.clickable(enabled = canControl, onClick = onOpenAppLocaleSettings),
+                )
+            }
+            ListItem(
+                headlineContent = { Text("Reset App Data") },
+                supportingContent = { Text("Clears sign-ins & cookies for this clone only (keeps ANDROID_ID)") },
+                modifier = Modifier.clickable(enabled = canControl, onClick = onResetCloneData),
             )
             ListItem(
                 headlineContent = { Text("Rename Clone") },
@@ -1005,15 +1167,22 @@ private fun AppActionsBottomSheet(
 @Composable
 private fun SandboxInfoDialog(
     sandboxState: SandboxState,
+    hasWorkAdsSettings: Boolean,
     onDismiss: () -> Unit,
+    onOpenIdentityInspector: () -> Unit,
+    onOpenAdsSettings: () -> Unit,
     onOpenSystemDualApps: () -> Unit,
+    onRequestResetIdentity: () -> Unit,
     onRequestDestroySandbox: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Doppelganger v2 Sandbox") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(
                     "Doppelganger uses Android's hardware-backed Managed Work Profile to run isolated second instances of apps with separate /data/user storage, intact APK signatures, and split-APK support."
                 )
@@ -1023,11 +1192,31 @@ private fun SandboxInfoDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 HorizontalDivider()
+                TextButton(
+                    onClick = onOpenIdentityInspector,
+                    modifier = Modifier.testTag("identity_inspector_button"),
+                ) {
+                    Text("Identity Inspector")
+                }
+                if (sandboxState is SandboxState.Provisioned && !sandboxState.isQuietModeEnabled && hasWorkAdsSettings) {
+                    TextButton(
+                        onClick = onOpenAdsSettings,
+                        modifier = Modifier.testTag("ads_settings_button"),
+                    ) {
+                        Text("Advertising ID Settings")
+                    }
+                }
                 TextButton(onClick = onOpenSystemDualApps) {
                     Text("Open System Dual Apps (Copy #3)")
                 }
                 if (sandboxState is SandboxState.Provisioned && !sandboxState.isQuietModeEnabled) {
                     HorizontalDivider()
+                    TextButton(
+                        onClick = onRequestResetIdentity,
+                        modifier = Modifier.testTag("reset_identity_button"),
+                    ) {
+                        Text("Reset Identity (New Profile & IDs)…")
+                    }
                     TextButton(onClick = onRequestDestroySandbox) {
                         Text(
                             "Destroy Work Sandbox…",
@@ -1040,6 +1229,293 @@ private fun SandboxInfoDialog(
         confirmButton = {
             TextButton(onClick = onDismiss) {
                 Text("Close")
+            }
+        },
+    )
+}
+
+@Composable
+private fun IdentityInspectorDialog(
+    profileAndroidId: String?,
+    clonedApps: List<InstalledAppInfo>,
+    hasWorkAdsSettings: Boolean,
+    onOpenAdsSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val dateFormatter = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Identity Inspector") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .testTag("identity_inspector_content"),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Work Profile (Separate from Personal)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "Profile ANDROID_ID: ${profileAndroidId ?: "Connect sandbox to read"}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.testTag("inspector_android_id"),
+                )
+                Text(
+                    text = "Changes when the profile is recreated; each clone has its own distinct value.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (hasWorkAdsSettings) {
+                    OutlinedButton(onClick = onOpenAdsSettings) {
+                        Text("Open Advertising ID Settings")
+                    }
+                }
+
+                HorizontalDivider()
+                Text(
+                    text = "Clones (${clonedApps.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                if (clonedApps.isEmpty()) {
+                    Text(
+                        text = "No cloned apps yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    clonedApps.forEach { clone ->
+                        val resetText = clone.lastDataResetEpochMs?.let {
+                            dateFormatter.format(Date(it))
+                        } ?: "Never"
+                        val langText = clone.appLocale?.takeIf { it.isNotBlank() } ?: "System default"
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = clone.displayCloneName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Preset: ${clone.privacyPreset.displayName} • Language: $langText • Last data reset: $resetText",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+                Text(
+                    text = "Shared with Personal Profile (Does Not Change)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "Device (Shared): ${Build.BRAND} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    text = "Build.FINGERPRINT (Shared): ${Build.FINGERPRINT}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "Also shared: ro.* properties, MediaDrm/Widevine device ID, GPU & sensors, screen metrics, kernel, public IP, and Play Integrity verdict.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("inspector_shared_note"),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        },
+    )
+}
+
+@Composable
+private fun IdentityResetBannerCard(
+    resetState: IdentityResetState,
+    isBusy: Boolean,
+    onResume: () -> Unit,
+    onCancel: () -> Unit,
+    onDismissSummary: () -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("identity_reset_banner"),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when (resetState.step) {
+                IdentityResetStep.DESTROYING -> {
+                    Text(
+                        text = "Identity Reset: Removing Old Profile",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Waiting for the old Work Sandbox to finish removing before creating a fresh profile.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onResume, enabled = !isBusy) { Text("Continue") }
+                        OutlinedButton(onClick = onCancel, enabled = !isBusy) { Text("Cancel") }
+                    }
+                }
+
+                IdentityResetStep.AWAITING_PROVISION -> {
+                    Text(
+                        text = "Identity Reset: Create Fresh Profile",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Old sandbox removed. Create a new Work Profile to get fresh ANDROID_ID & Advertising ID, then ${resetState.clones.size} clone(s) will be restored.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onResume, enabled = !isBusy) { Text("Create Fresh Profile") }
+                        OutlinedButton(onClick = onCancel, enabled = !isBusy) { Text("Cancel") }
+                    }
+                }
+
+                IdentityResetStep.REINSTALLING -> {
+                    val done = resetState.processedPackages.size
+                    val total = resetState.clones.size
+                    Text(
+                        text = "Identity Reset: Restoring Clones ($done/$total)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Confirm each Android install prompt as it appears. If interrupted, tap Resume to continue.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onResume, enabled = !isBusy) { Text("Resume") }
+                        OutlinedButton(onClick = onCancel, enabled = !isBusy) { Text("Cancel") }
+                    }
+                }
+
+                IdentityResetStep.COMPLETED -> {
+                    Text(
+                        text = "Identity Reset Complete",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = buildString {
+                            append("Restored: ${resetState.restoredPackages.size}")
+                            if (resetState.waitingPackages.isNotEmpty()) {
+                                append(" • Waiting for confirmation: ${resetState.waitingPackages.size}")
+                            }
+                            if (resetState.failedPackages.isNotEmpty()) {
+                                append(" • Failed: ${resetState.failedPackages.size}")
+                            }
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Button(onClick = onDismissSummary) { Text("Done") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrivacyPresetDialog(
+    app: InstalledAppInfo,
+    onDismiss: () -> Unit,
+    onSelect: (PrivacyPreset) -> Unit,
+) {
+    var chosen by remember(app.packageName, app.privacyPreset) { mutableStateOf(app.privacyPreset) }
+    val options = listOf(
+        Triple(
+            PrivacyPreset.OFF,
+            "Off (Default)",
+            "Resets managed permissions to default. Does not auto-grant; the app can ask again.",
+        ),
+        Triple(
+            PrivacyPreset.STANDARD,
+            "Standard",
+            "Denies Location, Contacts, Call Log, Phone, and Calendar.",
+        ),
+        Triple(
+            PrivacyPreset.STRICT,
+            "Strict",
+            "Standard plus Camera, Microphone, Nearby Devices, and Body Sensors / Health.",
+        ),
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Privacy Preset") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                options.forEach { (preset, title, subtitle) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { chosen = preset }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = chosen == preset,
+                            onClick = { chosen = preset },
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(title, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider()
+                Text(
+                    text = "Warning: Denying Phone or Location can break apps that bind to the device, such as e-wallet and banking apps.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("privacy_preset_warning"),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSelect(chosen) },
+                modifier = Modifier.testTag("apply_privacy_preset_button"),
+            ) {
+                Text("Apply")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
             }
         },
     )

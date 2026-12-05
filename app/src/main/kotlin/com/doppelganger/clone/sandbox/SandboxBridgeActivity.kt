@@ -45,6 +45,19 @@ class SandboxBridgeActivity : Activity() {
             return
         }
 
+        val localePkg = intent?.getStringExtra(EXTRA_APP_LOCALE_PACKAGE)
+        if (localePkg != null) {
+            handleOpenAppLocaleSettings(localePkg)
+            finishSilently()
+            return
+        }
+
+        if (intent?.getBooleanExtra(EXTRA_OPEN_ADS_SETTINGS, false) == true) {
+            handleOpenAdsSettings()
+            finishSilently()
+            return
+        }
+
         val confirmSessionId = intent?.getIntExtra(EXTRA_CONFIRM_INSTALL_SESSION, -1) ?: -1
         if (confirmSessionId >= 0) {
             handleConfirmInstallSession(confirmSessionId)
@@ -115,6 +128,23 @@ class SandboxBridgeActivity : Activity() {
         }
     }
 
+    private fun handleOpenAppLocaleSettings(pkg: String) {
+        if (!PackageNameValidator.isValidPackageName(pkg)) return
+        val dpm = getSystemService(DevicePolicyManager::class.java) ?: return
+        if (!dpm.isProfileOwnerApp(packageName)) return
+        val localeIntent = resolveAppLocaleIntent(packageManager, pkg) ?: return
+        localeIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(localeIntent) }
+    }
+
+    private fun handleOpenAdsSettings() {
+        val dpm = getSystemService(DevicePolicyManager::class.java) ?: return
+        if (!dpm.isProfileOwnerApp(packageName)) return
+        val adsIntent = resolveAdsSettingsIntent(packageManager) ?: return
+        adsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(adsIntent) }
+    }
+
     private fun handleConfirmInstallSession(operationId: Int) {
         val operations = PackageOperationStore(this)
         val confirmation = operations.consumeConfirmation(operationId) ?: return
@@ -157,6 +187,28 @@ class SandboxBridgeActivity : Activity() {
         const val EXTRA_LAUNCH_PACKAGE = "extra_launch_package"
         const val EXTRA_AUTO_UNFREEZE = "extra_auto_unfreeze"
         const val EXTRA_DETAILS_PACKAGE = "extra_details_package"
+        const val EXTRA_APP_LOCALE_PACKAGE = "extra_app_locale_package"
+        const val EXTRA_OPEN_ADS_SETTINGS = "extra_open_ads_settings"
         const val EXTRA_CONFIRM_INSTALL_SESSION = "extra_confirm_install_session"
+
+        fun resolveAppLocaleIntent(pm: android.content.pm.PackageManager, pkg: String): Intent? {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+            if (!PackageNameValidator.isValidPackageName(pkg)) return null
+            val intent = Intent(Settings.ACTION_APP_LOCALE_SETTINGS).apply {
+                data = Uri.fromParts("package", pkg, null)
+            }
+            return intent.takeIf { it.resolveActivity(pm) != null }
+        }
+
+        fun resolveAdsSettingsIntent(pm: android.content.pm.PackageManager): Intent? {
+            val candidates = listOf(
+                Intent("com.google.android.gms.settings.ADS_PRIVACY"),
+                Intent().setClassName(
+                    "com.google.android.gms",
+                    "com.google.android.gms.ads.settings.AdsSettingsActivity",
+                ),
+            )
+            return candidates.firstOrNull { it.resolveActivity(pm) != null }
+        }
     }
 }

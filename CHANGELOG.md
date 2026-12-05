@@ -6,7 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Clone Identity & Privacy Controls (Phases 0–6, No Shizuku / No Root):**
+  - **Reset Identity (`IdentityResetStore`):** Full Work Profile identity reset flow (destroys old profile, guides fresh Work Profile creation for new `ANDROID_ID` & Advertising ID, and sequentially reinstalls saved clones with custom labels, live frozen state, and privacy presets). Survives process death via atomic state persistence in `noBackupFilesDir`.
+  - **Reset Single Clone Data (Agent Protocol v2):** Added `ICloneAgentService.clearCloneData()` using `DevicePolicyManager.clearApplicationUserData()` (handles frozen clones, rejects Doppelganger's own package, automatically reapplies saved `PrivacyPreset`, and records `lastDataResetEpochMs`).
+  - **Per-Clone Privacy Presets (`Off` / `Standard` / `Strict`):** Added `PrivacyPermissions` (explicit runtime permission lists across API 30, 31+, 33+, and API 36+ `android.permission.health.*`), `ICloneAgentService.setPrivacyPreset()` filtered to `requestedPermissions`, and a preset picker with an e-wallet/banking compatibility warning.
+  - **Per-Clone Language & Advertising ID Shortcuts:** Added Android 13+ `Settings.ACTION_APP_LOCALE_SETTINGS` and fixed-intent Work Profile Google Ads Settings launchers via `SandboxBridgeActivity` (auto-hidden when unavailable).
+  - **Identity Inspector:** Added **Sandbox → Identity Inspector** showing Doppelganger's Work Profile `ANDROID_ID`, per-clone preset/language/last data reset summary, and explicitly labelled shared hardware/OS traits (`Build.*`, `ro.*`, Widevine, GPU, sensors, IP, Play Integrity).
+  - **Tests & Fixture:** Added `ANDROID_ID` display to `lab/virtual-copies/fixture`, plus unit and Compose UI tests in `IdentityAndPrivacyTest` and `DoppelgangerScreenTest` (59/59 passing) and updated `docs/plan-feature.md` with verified API 36 AVD and HyperOS Android 16 results.
+
 ### Fixed
+- Reconnect once when the cached Work Profile agent Binder is dead (Android stops the idle agent after about a minute), so actions such as Remove Clone no longer fail silently with `DeadObjectException`.
 - Preserve unreadable metadata and recovery copies instead of migrating or mutating an empty fallback.
 - Authenticate cross-profile Binder callbacks and remember the verified profile serial outside backups; reject unrelated paused profiles.
 - Wait for durable final PackageInstaller results before changing clone metadata, and restore frozen state after canceled uninstall.

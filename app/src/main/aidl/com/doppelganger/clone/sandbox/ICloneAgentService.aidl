@@ -18,4 +18,10 @@ interface ICloneAgentService {
     // -1 = failed, 0 = completed successfully, 1 = running, 2 = needs foreground confirmation.
     int getOperationStatus(int operationId);
     int getProtocolVersion();
+    // Protocol v2 additions (appended to preserve earlier transaction IDs).
+    boolean clearCloneData(String packageName);
+    boolean setPrivacyPreset(String packageName, int presetCode);
+    String getProfileAndroidId();
+    boolean hasAdsSettings();
+    boolean hasAppLocaleSettings(String packageName);
 }

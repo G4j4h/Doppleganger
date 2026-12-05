@@ -19,6 +19,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import androidx.lifecycle.Lifecycle
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -41,8 +42,12 @@ class CloneTrampolineActivityTest {
         val intent = Intent(app, CloneTrampolineActivity::class.java)
             .setAction(CloneTrampolineActivity.ACTION_LAUNCH_CLONE)
             .putExtra(CloneTrampolineActivity.EXTRA_PACKAGE_NAME, pkg)
-        ActivityScenario.launch<CloneTrampolineActivity>(intent).use {
-            repeat(20) { ShadowLooper.idleMainLooper(); Thread.sleep(25) }
+        ActivityScenario.launch<CloneTrampolineActivity>(intent).use { scenario ->
+            // The trampoline reads metadata on Dispatchers.IO and finishes when done; wait for that, not a fixed time.
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (scenario.state != Lifecycle.State.DESTROYED && System.currentTimeMillis() < deadline) {
+                ShadowLooper.idleMainLooper(); Thread.sleep(10)
+            }
         }
     }
 

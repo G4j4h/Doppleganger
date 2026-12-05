@@ -25,6 +25,7 @@ import com.doppelganger.clone.data.ApkExporter
 import com.doppelganger.clone.data.AppIconCache
 import com.doppelganger.clone.data.FileCloneMetadataStore
 import com.doppelganger.clone.sandbox.AndroidSandboxController
+import com.doppelganger.clone.sandbox.IdentityResetStore
 import com.doppelganger.clone.shortcut.ShortcutHelper
 import com.doppelganger.clone.ui.DoppelgangerScreen
 import com.doppelganger.clone.ui.DoppelgangerViewModel
@@ -35,6 +36,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     private val metadataStore by lazy { FileCloneMetadataStore(filesDir) }
+    private val resetStore by lazy { IdentityResetStore(noBackupFilesDir) }
     private val sandboxController by lazy { AndroidSandboxController(applicationContext) }
     private val catalogRepository by lazy {
         AndroidAppCatalogRepository(applicationContext, metadataStore, sandboxController)
@@ -43,7 +45,7 @@ class MainActivity : ComponentActivity() {
     private val iconCache by lazy { AppIconCache(applicationContext) }
 
     private val viewModel: DoppelgangerViewModel by viewModels {
-        DoppelgangerViewModel.factory(catalogRepository, metadataStore, sandboxController)
+        DoppelgangerViewModel.factory(catalogRepository, metadataStore, sandboxController, resetStore)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -95,6 +97,16 @@ class MainActivity : ComponentActivity() {
                     when (event) {
                         is UiEvent.ShowMessage -> snackbarHostState.showSnackbar(event.message)
                         is UiEvent.OpenPersonalAppInfo -> openPersonalAppInfo(event.packageName)
+                        UiEvent.LaunchProvisioning -> {
+                            val intent = sandboxController.createProvisioningIntent()
+                            if (intent != null) {
+                                activityLauncher.launch(intent)
+                            } else {
+                                snackbarHostState.showSnackbar(
+                                    "Managed profile provisioning is not supported on this device."
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -164,8 +176,16 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onOpenAppInfo = viewModel::openAppDetails,
+                    onOpenAppLocaleSettings = viewModel::openAppLocaleSettings,
+                    onOpenAdsSettings = viewModel::openAdsSettings,
                     onRenameClone = viewModel::renameClone,
                     onRemoveClone = viewModel::removeClone,
+                    onClearCloneData = viewModel::clearCloneData,
+                    onSetPrivacyPreset = viewModel::setPrivacyPreset,
+                    onStartIdentityReset = viewModel::startIdentityReset,
+                    onResumeIdentityReset = viewModel::resumeIdentityReset,
+                    onCancelIdentityReset = viewModel::cancelIdentityReset,
+                    onDismissIdentityResetSummary = viewModel::dismissIdentityResetSummary,
                     onDestroySandbox = viewModel::destroySandbox,
                 )
             }
