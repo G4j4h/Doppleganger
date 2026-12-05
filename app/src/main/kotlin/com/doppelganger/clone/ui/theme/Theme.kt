@@ -9,6 +9,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
+import com.doppelganger.clone.model.ThemeMode
 
 private val DarkColorScheme = darkColorScheme(
     primary = IndigoPrimaryDark,
@@ -16,8 +17,29 @@ private val DarkColorScheme = darkColorScheme(
     primaryContainer = IndigoPrimaryContainerDark,
     onPrimaryContainer = IndigoOnPrimaryContainerDark,
     secondary = SkySecondaryDark,
+    onSecondary = SkyOnSecondaryDark,
     secondaryContainer = SkySecondaryContainerDark,
+    onSecondaryContainer = SkyOnSecondaryContainerDark,
     tertiary = TealTertiaryDark,
+    onTertiary = TealOnTertiaryDark,
+    tertiaryContainer = TealTertiaryContainerDark,
+    onTertiaryContainer = TealOnTertiaryContainerDark,
+    background = BackgroundDark,
+    onBackground = OnBackgroundDark,
+    surface = SurfaceDark,
+    onSurface = OnSurfaceDark,
+    surfaceVariant = SurfaceVariantDark,
+    onSurfaceVariant = OnSurfaceVariantDark,
+    surfaceContainerLowest = SurfaceContainerLowestDark,
+    surfaceContainerLow = SurfaceContainerLowDark,
+    surfaceContainer = SurfaceContainerDark,
+    surfaceContainerHigh = SurfaceContainerHighDark,
+    outline = OutlineDark,
+    outlineVariant = OutlineVariantDark,
+    error = ErrorDark,
+    onError = OnErrorDark,
+    errorContainer = ErrorContainerDark,
+    onErrorContainer = OnErrorContainerDark,
 )
 
 private val LightColorScheme = lightColorScheme(
@@ -26,14 +48,43 @@ private val LightColorScheme = lightColorScheme(
     primaryContainer = IndigoPrimaryContainerLight,
     onPrimaryContainer = IndigoOnPrimaryContainerLight,
     secondary = SkySecondaryLight,
+    onSecondary = SkyOnSecondaryLight,
     secondaryContainer = SkySecondaryContainerLight,
+    onSecondaryContainer = SkyOnSecondaryContainerLight,
     tertiary = TealTertiaryLight,
+    onTertiary = TealOnTertiaryLight,
+    tertiaryContainer = TealTertiaryContainerLight,
+    onTertiaryContainer = TealOnTertiaryContainerLight,
+    background = BackgroundLight,
+    onBackground = OnBackgroundLight,
+    surface = SurfaceLight,
+    onSurface = OnSurfaceLight,
+    surfaceVariant = SurfaceVariantLight,
+    onSurfaceVariant = OnSurfaceVariantLight,
+    surfaceContainerLowest = SurfaceContainerLowestLight,
+    surfaceContainerLow = SurfaceContainerLowLight,
+    surfaceContainer = SurfaceContainerLight,
+    surfaceContainerHigh = SurfaceContainerHighLight,
+    outline = OutlineLight,
+    outlineVariant = OutlineVariantLight,
+    error = ErrorLight,
+    onError = OnErrorLight,
+    errorContainer = ErrorContainerLight,
+    onErrorContainer = OnErrorContainerLight,
 )
 
 @Composable
+fun resolveDarkTheme(themeMode: ThemeMode): Boolean = when (themeMode) {
+    ThemeMode.SYSTEM -> isSystemInDarkTheme()
+    ThemeMode.LIGHT -> false
+    ThemeMode.DARK -> true
+}
+
+@Composable
 fun DoppelgangerTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = true,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    darkTheme: Boolean = resolveDarkTheme(themeMode),
+    dynamicColor: Boolean = (themeMode == ThemeMode.SYSTEM),
     content: @Composable () -> Unit
 ) {
     val colorScheme = when {

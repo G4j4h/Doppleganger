@@ -88,6 +88,17 @@ enum class AppSort {
     SIZE_DESC,
 }
 
+enum class ThemeMode(val storageValue: String, val displayName: String) {
+    SYSTEM("system", "System"),
+    LIGHT("light", "Light"),
+    DARK("dark", "Dark");
+
+    companion object {
+        fun fromStorage(value: String?): ThemeMode =
+            entries.firstOrNull { it.storageValue == value } ?: SYSTEM
+    }
+}
+
 sealed interface SandboxState {
     data object Checking : SandboxState
     data class NotSupported(val reason: String) : SandboxState
