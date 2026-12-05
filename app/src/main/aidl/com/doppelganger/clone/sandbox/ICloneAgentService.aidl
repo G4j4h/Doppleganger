@@ -24,4 +24,9 @@ interface ICloneAgentService {
     String getProfileAndroidId();
     boolean hasAdsSettings();
     boolean hasAppLocaleSettings(String packageName);
+    // Protocol v3 additions (appended to preserve earlier transaction IDs).
+    // Bitmask of CrossProfileGuard.* bits currently enforced in this profile; -1 if unknown.
+    int getCrossProfileGuard();
+    // Sets exactly one CrossProfileGuard bit. Unknown bits are rejected.
+    boolean setCrossProfileGuard(int bit, boolean enabled);
 }

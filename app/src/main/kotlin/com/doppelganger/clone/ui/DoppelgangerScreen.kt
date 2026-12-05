@@ -1,9 +1,11 @@
 package com.doppelganger.clone.ui
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
+import android.os.PersistableBundle
 import java.text.DateFormat
 import java.util.Date
 import androidx.compose.foundation.BorderStroke
@@ -99,6 +101,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -139,6 +142,7 @@ import com.doppelganger.clone.model.InstalledAppInfo
 import com.doppelganger.clone.model.PrivacyPreset
 import com.doppelganger.clone.model.SandboxState
 import com.doppelganger.clone.model.ThemeMode
+import com.doppelganger.clone.sandbox.CrossProfileGuard
 import com.doppelganger.clone.sandbox.IdentityResetState
 import com.doppelganger.clone.sandbox.IdentityResetStep
 import com.doppelganger.clone.security.CloneLabelSanitizer
@@ -185,6 +189,7 @@ fun DoppelgangerScreen(
     onOpenAppInfo: (InstalledAppInfo) -> Unit,
     onOpenAppLocaleSettings: (InstalledAppInfo) -> Unit = {},
     onOpenAdsSettings: () -> Unit = {},
+    onSetCrossProfileGuard: (Int, Boolean) -> Unit = { _, _ -> },
     onRenameClone: (InstalledAppInfo, String) -> Unit,
     onRemoveClone: (InstalledAppInfo) -> Unit,
     onClearCloneData: (InstalledAppInfo) -> Unit = {},
@@ -210,9 +215,21 @@ fun DoppelgangerScreen(
     var showResetIdentityConfirm by rememberSaveable { mutableStateOf(false) }
     var showDestroySandboxConfirm by rememberSaveable { mutableStateOf(false) }
 
-    fun copyToClipboard(label: String, text: String) {
+    fun copyToClipboard(label: String, text: String, sensitive: Boolean = false) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+        val clip = ClipData.newPlainText(label, text).apply {
+            if (sensitive) {
+                val sensitiveKey = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ClipDescription.EXTRA_IS_SENSITIVE
+                } else {
+                    "android.content.extra.IS_SENSITIVE"
+                }
+                description.extras = PersistableBundle().apply {
+                    putBoolean(sensitiveKey, true)
+                }
+            }
+        }
+        cm?.setPrimaryClip(clip)
         scope.launch { snackbarHostState.showSnackbar("Copied $label to clipboard") }
     }
 
@@ -626,6 +643,7 @@ fun DoppelgangerScreen(
                 state = state,
                 onThemeModeChange = onThemeModeChange,
                 onCopyText = ::copyToClipboard,
+                onSetCrossProfileGuard = onSetCrossProfileGuard,
                 onOpenIdentityInspector = {
                     showSandboxHubSheet = false
                     showIdentityInspector = true
@@ -1629,7 +1647,8 @@ private fun ActionRow(
 private fun SandboxIdentityHubSheet(
     state: DoppelgangerUiState,
     onThemeModeChange: (ThemeMode) -> Unit,
-    onCopyText: (String, String) -> Unit,
+    onCopyText: (String, String, Boolean) -> Unit,
+    onSetCrossProfileGuard: (Int, Boolean) -> Unit,
     onOpenIdentityInspector: () -> Unit,
     onOpenAdsSettings: () -> Unit,
     onOpenSystemDualApps: () -> Unit,
@@ -1835,8 +1854,10 @@ private fun SandboxIdentityHubSheet(
                         )
                         if (!state.profileAndroidId.isNullOrBlank()) {
                             IconButton(
-                                onClick = { onCopyText("ANDROID_ID", state.profileAndroidId) },
-                                modifier = Modifier.size(32.dp),
+                                onClick = { onCopyText("ANDROID_ID", state.profileAndroidId, true) },
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .testTag("copy_android_id_button"),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.ContentCopy,
@@ -1870,6 +1891,82 @@ private fun SandboxIdentityHubSheet(
                             Text("Ads ID")
                         }
                     }
+                }
+            }
+        }
+
+        // Cross-Profile Guard Card
+        SectionHeader(title = "CROSS-PROFILE GUARD")
+        val guardMask = state.crossProfileGuard
+        val canEditGuard = guardMask != null &&
+            !state.isBusy &&
+            sandboxState is SandboxState.Provisioned &&
+            sandboxState.isConnected &&
+            !sandboxState.isQuietModeEnabled
+        Card(
+            shape = CardShape,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.testTag("cross_profile_guard_section"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Block Work → Personal clipboard",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "Requests Android to stop clones' copied text from reaching Personal apps.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = ((guardMask ?: 0) and CrossProfileGuard.BLOCK_WORK_TO_PERSONAL_CLIPBOARD) != 0,
+                        onCheckedChange = { enabled ->
+                            onSetCrossProfileGuard(CrossProfileGuard.BLOCK_WORK_TO_PERSONAL_CLIPBOARD, enabled)
+                        },
+                        enabled = canEditGuard,
+                        modifier = Modifier.testTag("guard_block_work_to_personal_clipboard"),
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Block Personal → Work data",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "Requests Android to block sharing, file picking and copied text from Personal into clones. Some device makers handle this differently.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = ((guardMask ?: 0) and CrossProfileGuard.BLOCK_PERSONAL_TO_WORK_DATA) != 0,
+                        onCheckedChange = { enabled ->
+                            onSetCrossProfileGuard(CrossProfileGuard.BLOCK_PERSONAL_TO_WORK_DATA, enabled)
+                        },
+                        enabled = canEditGuard,
+                        modifier = Modifier.testTag("guard_block_personal_to_work_data"),
+                    )
                 }
             }
         }
@@ -1924,8 +2021,10 @@ private fun SandboxIdentityHubSheet(
                             modifier = Modifier.weight(1f),
                         )
                         IconButton(
-                            onClick = { onCopyText("ADB command", QUIET_MODE_ADB_CMD) },
-                            modifier = Modifier.size(32.dp),
+                            onClick = { onCopyText("ADB command", QUIET_MODE_ADB_CMD, false) },
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("copy_adb_command_button"),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.ContentCopy,

@@ -1,6 +1,7 @@
 package com.doppelganger.clone.regression
 
 import android.app.Application
+import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
@@ -21,8 +22,10 @@ import com.doppelganger.clone.model.CloneMetadata
 import com.doppelganger.clone.model.InstalledAppInfo
 import com.doppelganger.clone.model.SandboxState
 import com.doppelganger.clone.sandbox.AndroidSandboxController
+import com.doppelganger.clone.sandbox.CloneAdminReceiver
 import com.doppelganger.clone.sandbox.CloneSandboxManager
 import com.doppelganger.clone.sandbox.CloneAgentService
+import com.doppelganger.clone.sandbox.CrossProfileGuard
 import com.doppelganger.clone.sandbox.ICloneAgentService
 import com.doppelganger.clone.sandbox.ICloneBridgeCallback
 import com.doppelganger.clone.sandbox.PackageOperationStore
@@ -310,8 +313,39 @@ class FailurePathRegressionTest {
             { agent.getProtocolVersion() }, { agent.clearCloneData(pkg) },
             { agent.setPrivacyPreset(pkg, 1) }, { agent.getProfileAndroidId() },
             { agent.hasAdsSettings() }, { agent.hasAppLocaleSettings(pkg) },
+            { agent.getCrossProfileGuard() },
+            { agent.setCrossProfileGuard(CrossProfileGuard.BLOCK_PERSONAL_TO_WORK_DATA, true) },
         )
         calls.forEach { call -> assertThrows(SecurityException::class.java) { call() } }
+    }
+
+    @Test fun realAgentEnforcesCrossProfileGuardBitsAndRejectsUnknownBit() {
+        val service = Robolectric.buildService(CloneAgentService::class.java).create().get()
+        val agent = ICloneAgentService.Stub.asInterface(service.onBind(Intent()))
+        val dpm = service.getSystemService(DevicePolicyManager::class.java)!!
+        val admin = CloneAdminReceiver.getComponentName(service)
+        shadowOf(dpm).setActiveAdmin(admin)
+        shadowOf(dpm).setProfileOwner(admin)
+        shadowOf(app).grantPermissions(CloneAgentService.PERMISSION_CROSS_PROFILE_IPC)
+
+        val crossProfileUid = 10 * 100000 + Process.myUid() % 100000
+        ShadowBinder.setCallingUid(crossProfileUid)
+        try {
+            assertEquals(0, agent.getCrossProfileGuard())
+            assertFalse("Unknown bit 4 must be rejected", agent.setCrossProfileGuard(4, true))
+            assertEquals(0, agent.getCrossProfileGuard())
+
+            assertTrue(agent.setCrossProfileGuard(CrossProfileGuard.BLOCK_PERSONAL_TO_WORK_DATA, true))
+            assertEquals(CrossProfileGuard.BLOCK_PERSONAL_TO_WORK_DATA, agent.getCrossProfileGuard())
+
+            assertTrue(agent.setCrossProfileGuard(CrossProfileGuard.BLOCK_WORK_TO_PERSONAL_CLIPBOARD, true))
+            assertEquals(CrossProfileGuard.ALL, agent.getCrossProfileGuard())
+
+            assertTrue(agent.setCrossProfileGuard(CrossProfileGuard.BLOCK_PERSONAL_TO_WORK_DATA, false))
+            assertEquals(CrossProfileGuard.BLOCK_WORK_TO_PERSONAL_CLIPBOARD, agent.getCrossProfileGuard())
+        } finally {
+            ShadowBinder.setCallingUid(Process.myUid())
+        }
     }
 
     @Test fun previouslyAuthenticatedPausedProfileIsRecognizedBySerial() = runTest {
@@ -435,6 +469,8 @@ private class ScriptedAgent(
     override fun getProfileAndroidId() = "test_android_id"
     override fun hasAdsSettings() = false
     override fun hasAppLocaleSettings(packageName: String?) = false
+    override fun getCrossProfileGuard() = 0
+    override fun setCrossProfileGuard(bit: Int, enabled: Boolean) = true
 }
 
 private class FakeAgent : ICloneAgentService.Stub() {
@@ -457,6 +493,8 @@ private class FakeAgent : ICloneAgentService.Stub() {
     override fun getProfileAndroidId() = "test_android_id"
     override fun hasAdsSettings() = false
     override fun hasAppLocaleSettings(packageName: String?) = false
+    override fun getCrossProfileGuard() = 0
+    override fun setCrossProfileGuard(bit: Int, enabled: Boolean) = true
 }
 
 private class FakeSandbox(private val paused: Boolean = false) : CloneSandboxManager {

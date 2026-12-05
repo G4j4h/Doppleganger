@@ -214,3 +214,9 @@ The service runs as shell (UID 2000), which is more privileged than Doppelganger
 - Changing `Build.*`, `ro.*`, MediaDrm ID, GPU, sensors, or anything that needs root or hooking.
 - Hiding the work profile or the reset from apps, and anything aimed at passing integrity or detection checks.
 - Device-wide changes such as screen size, density, or device name.
+
+## Rejected: Sync Update (#1)
+
+- **Why rejected:** Android maintains a single installed APK code version per package across all users in `/data/app/` (only installation state, hidden state, and `/data/user/<N>` app data are per user). Updating an app via Play Store in the Personal Profile automatically updates the Work Profile copy to the same `versionCode` whenever the package is installed in both profiles, so the "Personal updated while clone drifted behind" premise does not occur. A Work-only clone has no Personal APK to sync from, and reinstalling the Personal copy upgrades the Work copy automatically.
+- **Why `setRequestUpdateOwnership(true)` is harmful:** Package update ownership (API 34+) and installer-of-record metadata are package-wide, not per-user. Claiming update ownership from Doppelganger during cloning would force extra user confirmation prompts on the user's own Personal Play Store updates, while any subsequent Play Store update resets the installer source anyway.
+- **Not added:** `UPDATE_PACKAGES_WITHOUT_USER_ACTION`, `updateCloneFromApks`, `expectedMinVersionCode` tracking, or batch sync UI.

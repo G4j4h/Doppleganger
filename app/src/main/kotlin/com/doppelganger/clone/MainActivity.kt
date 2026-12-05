@@ -290,6 +290,7 @@ class MainActivity : ComponentActivity() {
                     onOpenAppInfo = viewModel::openAppDetails,
                     onOpenAppLocaleSettings = viewModel::openAppLocaleSettings,
                     onOpenAdsSettings = viewModel::openAdsSettings,
+                    onSetCrossProfileGuard = viewModel::setCrossProfileGuard,
                     onRenameClone = viewModel::renameClone,
                     onRemoveClone = viewModel::removeClone,
                     onClearCloneData = viewModel::clearCloneData,

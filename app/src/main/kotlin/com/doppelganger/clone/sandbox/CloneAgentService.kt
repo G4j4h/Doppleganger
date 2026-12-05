@@ -387,6 +387,51 @@ class CloneAgentService : Service() {
             requireProfileOwnerDpm()
             return SandboxBridgeActivity.resolveAppLocaleIntent(packageManager, pkg) != null
         }
+
+        override fun getCrossProfileGuard(): Int {
+            enforceTrustedCrossProfileCaller()
+            val dpm = requireProfileOwnerDpm()
+            val admin = CloneAdminReceiver.getComponentName(this@CloneAgentService)
+            val dpmRestrictions = runCatching { dpm.getUserRestrictions(admin) }.getOrNull()
+            val userManager = getSystemService(UserManager::class.java)
+            if (dpmRestrictions == null && userManager == null) return -1
+            var mask = 0
+            for (bit in CrossProfileGuard.ALL_BITS) {
+                val restriction = CrossProfileGuard.restrictionFor(bit) ?: continue
+                if (isRestrictionActive(dpmRestrictions, userManager, restriction)) {
+                    mask = mask or bit
+                }
+            }
+            return mask
+        }
+
+        override fun setCrossProfileGuard(bit: Int, enabled: Boolean): Boolean {
+            enforceTrustedCrossProfileCaller()
+            val dpm = requireProfileOwnerDpm()
+            val restriction = CrossProfileGuard.restrictionFor(bit) ?: return false
+            val admin = CloneAdminReceiver.getComponentName(this@CloneAgentService)
+            val userManager = getSystemService(UserManager::class.java)
+            return runCatching {
+                if (enabled) {
+                    dpm.addUserRestriction(admin, restriction)
+                } else {
+                    dpm.clearUserRestriction(admin, restriction)
+                }
+                val dpmRestrictions = runCatching { dpm.getUserRestrictions(admin) }.getOrNull()
+                isRestrictionActive(dpmRestrictions, userManager, restriction) == enabled
+            }.onFailure {
+                Log.e(TAG, "Failed to set cross-profile guard bit=$bit enabled=$enabled", it)
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun isRestrictionActive(
+        dpmRestrictions: android.os.Bundle?,
+        userManager: UserManager?,
+        restriction: String,
+    ): Boolean {
+        if (dpmRestrictions?.getBoolean(restriction, false) == true) return true
+        return runCatching { userManager?.hasUserRestriction(restriction) == true }.getOrDefault(false)
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -413,7 +458,7 @@ class CloneAgentService : Service() {
 
     companion object {
         private const val TAG = "CloneAgentService"
-        const val PROTOCOL_VERSION = 2
+        const val PROTOCOL_VERSION = 3
         const val PERMISSION_CROSS_PROFILE_IPC =
             "com.doppelganger.clone.permission.CROSS_PROFILE_IPC"
         val IGNORED_INFRA_PACKAGES = setOf(

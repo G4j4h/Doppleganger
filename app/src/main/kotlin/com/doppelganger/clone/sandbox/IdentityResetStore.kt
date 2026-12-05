@@ -38,6 +38,7 @@ data class IdentityResetState(
     val waitingPackages: List<String> = emptyList(),
     val failedPackages: List<String> = emptyList(),
     val startedAtEpochMs: Long = System.currentTimeMillis(),
+    val crossProfileGuard: Int = 0,
 ) {
     val processedPackages: Set<String>
         get() = buildSet {

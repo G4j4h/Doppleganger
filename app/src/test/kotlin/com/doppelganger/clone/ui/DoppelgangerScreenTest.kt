@@ -1,5 +1,8 @@
 package com.doppelganger.clone.ui
 
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.os.Process
 import androidx.compose.material3.SnackbarHostState
@@ -8,7 +11,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -16,7 +21,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.test.assertTextContains
+import androidx.test.core.app.ApplicationProvider
 import com.doppelganger.clone.data.AppCatalogDataSource
 import com.doppelganger.clone.data.FileCloneMetadataStore
 import com.doppelganger.clone.data.ThemePreferenceRepository
@@ -25,6 +30,7 @@ import com.doppelganger.clone.model.InstalledAppInfo
 import com.doppelganger.clone.model.SandboxState
 import com.doppelganger.clone.model.ThemeMode
 import com.doppelganger.clone.sandbox.CloneSandboxManager
+import com.doppelganger.clone.sandbox.CrossProfileGuard
 import com.doppelganger.clone.sandbox.SandboxPackageState
 import com.doppelganger.clone.ui.theme.DoppelgangerTheme
 import java.nio.file.Files
@@ -32,6 +38,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -443,10 +451,123 @@ class DoppelgangerScreenTest {
         assertEquals(BadgeColor.TEAL, confirmedColor)
         assertEquals("2", confirmedChar)
     }
+
+    @Test
+    fun `hub shows cross-profile guard switches, toggles callback, and marks only ANDROID_ID clipboard copy sensitive`() {
+        fakeSandbox.isProvisioned = true
+        fakeSandbox.guardMask = 0
+        viewModel.refresh()
+
+        val toggled = mutableListOf<Pair<Int, Boolean>>()
+        composeRule.setContent {
+            val state by viewModel.uiState.collectAsState()
+            DoppelgangerTheme {
+                DoppelgangerScreen(
+                    state = state,
+                    snackbarHostState = remember { SnackbarHostState() },
+                    iconCache = null,
+                    onSearchChange = viewModel::onSearchQueryChange,
+                    onFilterChange = viewModel::onFilterChange,
+                    onToggleSort = viewModel::onToggleSort,
+                    onRefresh = viewModel::refresh,
+                    onStartProvisioning = {},
+                    onRequestCrossProfileConsent = {},
+                    onOpenSystemWorkSettings = {},
+                    onToggleQuietMode = viewModel::toggleQuietMode,
+                    onCloneApp = viewModel::cloneApp,
+                    onLaunchClone = viewModel::launchClone,
+                    onSetCloneFrozen = viewModel::setCloneFrozen,
+                    onFreezeAllClones = viewModel::freezeAllClones,
+                    onPinShortcut = {},
+                    onExportApk = {},
+                    onOpenAppInfo = viewModel::openAppDetails,
+                    onSetCrossProfileGuard = { bit, enabled ->
+                        toggled += bit to enabled
+                        viewModel.setCrossProfileGuard(bit, enabled)
+                    },
+                    onRenameClone = viewModel::renameClone,
+                    onRemoveClone = viewModel::removeClone,
+                    onDestroySandbox = viewModel::destroySandbox,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sandbox_settings_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("cross_profile_guard_section").assertExists()
+
+        composeRule.onNodeWithTag("guard_block_personal_to_work_data")
+            .performSemanticsAction(SemanticsActions.OnClick) { it() }
+        composeRule.waitForIdle()
+        assertEquals(listOf(CrossProfileGuard.BLOCK_PERSONAL_TO_WORK_DATA to true), toggled)
+
+        val cm = ApplicationProvider.getApplicationContext<Context>()
+            .getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+
+        composeRule.onNodeWithTag("copy_android_id_button")
+            .performSemanticsAction(SemanticsActions.OnClick) { it() }
+        composeRule.waitForIdle()
+        assertTrue(
+            "ANDROID_ID clipboard copy must set EXTRA_IS_SENSITIVE",
+            cm.primaryClipDescription?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true,
+        )
+
+        composeRule.onNodeWithTag("copy_adb_command_button")
+            .performSemanticsAction(SemanticsActions.OnClick) { it() }
+        composeRule.waitForIdle()
+        assertFalse(
+            "ADB command clipboard copy must NOT set EXTRA_IS_SENSITIVE",
+            cm.primaryClipDescription?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true,
+        )
+    }
+
+    @Test
+    fun `cross-profile guard switches are disabled when guard state is null`() {
+        fakeSandbox.isProvisioned = true
+        fakeSandbox.guardMask = null
+        viewModel.refresh()
+
+        composeRule.setContent {
+            val state by viewModel.uiState.collectAsState()
+            DoppelgangerTheme {
+                DoppelgangerScreen(
+                    state = state,
+                    snackbarHostState = remember { SnackbarHostState() },
+                    iconCache = null,
+                    onSearchChange = {},
+                    onFilterChange = {},
+                    onToggleSort = {},
+                    onRefresh = {},
+                    onStartProvisioning = {},
+                    onRequestCrossProfileConsent = {},
+                    onOpenSystemWorkSettings = {},
+                    onToggleQuietMode = {},
+                    onCloneApp = {},
+                    onLaunchClone = {},
+                    onSetCloneFrozen = { _, _ -> },
+                    onFreezeAllClones = {},
+                    onPinShortcut = {},
+                    onExportApk = {},
+                    onOpenAppInfo = {},
+                    onRenameClone = { _, _ -> },
+                    onRemoveClone = {},
+                    onDestroySandbox = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sandbox_settings_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("guard_block_work_to_personal_clipboard").assertIsNotEnabled()
+        composeRule.onNodeWithTag("guard_block_personal_to_work_data").assertIsNotEnabled()
+    }
 }
 
 private class FakeSandboxManager : CloneSandboxManager {
     var isProvisioned: Boolean = false
+    var guardMask: Int? = 0
     val cloned = linkedMapOf<String, SandboxPackageState>()
 
     override suspend fun detectState(): SandboxState {
@@ -497,6 +618,12 @@ private class FakeSandboxManager : CloneSandboxManager {
         preset: com.doppelganger.clone.model.PrivacyPreset,
     ): Boolean = packageName in cloned
     override suspend fun getProfileAndroidId(): String = "fake_work_android_id"
+    override suspend fun getCrossProfileGuard(): Int? = guardMask
+    override suspend fun setCrossProfileGuard(bit: Int, enabled: Boolean): Boolean {
+        val current = guardMask ?: return false
+        guardMask = if (enabled) current or bit else current and bit.inv()
+        return true
+    }
     override suspend fun hasWorkAdsSettings(): Boolean = true
     override suspend fun openWorkAppDetails(packageName: String): Boolean = true
     override suspend fun requestQuietMode(enabled: Boolean): Boolean = true

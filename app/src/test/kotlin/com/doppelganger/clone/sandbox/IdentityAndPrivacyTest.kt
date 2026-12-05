@@ -255,6 +255,49 @@ class IdentityAndPrivacyTest {
         assertEquals("ja-JP", restored.appLocale)
         assertEquals(1_700_000_000_000L, restored.lastDataResetEpochMs)
     }
+
+    @Test
+    fun `identity reset reapplies saved Cross-Profile Guard bits before reinstalling clones`() = runTest {
+        val metadataStore = FileCloneMetadataStore(tempDir, dispatcher)
+        val resetStore = IdentityResetStore(tempDir)
+        metadataStore.upsert(CloneMetadata(packageName = "com.example.guarded", customLabel = "Guarded"))
+
+        val sandbox = TestResetSandbox().apply {
+            provisioned = true
+            installed["com.example.guarded"] = false
+            guardMask = CrossProfileGuard.BLOCK_PERSONAL_TO_WORK_DATA
+        }
+
+        val vm1 = DoppelgangerViewModel(
+            catalogDataSource = TestResetCatalog(sandbox, metadataStore),
+            metadataRepo = metadataStore,
+            sandboxManager = sandbox,
+            resetStore = resetStore,
+        )
+        vm1.startIdentityReset()
+
+        val savedState = resetStore.load()
+        assertNotNull(savedState)
+        assertEquals(CrossProfileGuard.BLOCK_PERSONAL_TO_WORK_DATA, savedState!!.crossProfileGuard)
+
+        // Fresh profile starts with guards cleared (0)
+        sandbox.provisioned = true
+        sandbox.guardMask = 0
+        sandbox.callOrder.clear()
+
+        val vm2 = DoppelgangerViewModel(
+            catalogDataSource = TestResetCatalog(sandbox, metadataStore),
+            metadataRepo = metadataStore,
+            sandboxManager = sandbox,
+            resetStore = resetStore,
+        )
+        backgroundScope.launch(dispatcher) { vm2.uiState.collect {} }
+
+        assertEquals(CrossProfileGuard.BLOCK_PERSONAL_TO_WORK_DATA, sandbox.guardMask)
+        val guardIndex = sandbox.callOrder.indexOf("guard:2:true")
+        val cloneIndex = sandbox.callOrder.indexOf("clone:com.example.guarded")
+        assertTrue("Expected guard re-apply to run before clone reinstall, order=${sandbox.callOrder}", guardIndex in 0 until cloneIndex)
+    }
 }
 
 private class TestResetSandbox : CloneSandboxManager {
@@ -263,6 +306,8 @@ private class TestResetSandbox : CloneSandboxManager {
     val clearedPackages = mutableListOf<String>()
     val appliedPresets = mutableListOf<Pair<String, PrivacyPreset>>()
     val resetOutcomes = mutableMapOf<String, ResetCloneOutcome>()
+    var guardMask: Int = 0
+    val callOrder = mutableListOf<String>()
 
     override suspend fun detectState(): SandboxState = if (provisioned) {
         SandboxState.Provisioned(Process.myUserHandle(), isConnected = true, isQuietModeEnabled = false, canToggleQuietMode = false)
@@ -281,9 +326,18 @@ private class TestResetSandbox : CloneSandboxManager {
     }
 
     override suspend fun clonePackageForReset(packageName: String, timeoutMs: Long): ResetCloneOutcome {
+        callOrder += "clone:$packageName"
         val outcome = resetOutcomes[packageName] ?: ResetCloneOutcome.SUCCEEDED
         if (outcome == ResetCloneOutcome.SUCCEEDED) installed[packageName] = false
         return outcome
+    }
+
+    override suspend fun getCrossProfileGuard(): Int = guardMask
+
+    override suspend fun setCrossProfileGuard(bit: Int, enabled: Boolean): Boolean {
+        callOrder += "guard:$bit:$enabled"
+        guardMask = if (enabled) guardMask or bit else guardMask and bit.inv()
+        return true
     }
 
     override suspend fun launchPackage(packageName: String, autoUnfreeze: Boolean): Boolean = true

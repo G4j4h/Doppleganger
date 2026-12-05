@@ -15,6 +15,7 @@ import com.doppelganger.clone.model.PrivacyPreset
 import com.doppelganger.clone.model.SandboxState
 import com.doppelganger.clone.model.ThemeMode
 import com.doppelganger.clone.sandbox.CloneSandboxManager
+import com.doppelganger.clone.sandbox.CrossProfileGuard
 import com.doppelganger.clone.sandbox.IdentityResetState
 import com.doppelganger.clone.sandbox.IdentityResetStep
 import com.doppelganger.clone.sandbox.IdentityResetStore
@@ -49,6 +50,7 @@ data class DoppelgangerUiState(
     val identityResetState: IdentityResetState? = null,
     val profileAndroidId: String? = null,
     val hasWorkAdsSettings: Boolean = false,
+    val crossProfileGuard: Int? = null,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
 )
 
@@ -81,7 +83,7 @@ class DoppelgangerViewModel(
     private val sortFlow = MutableStateFlow(AppSort.NAME_ASC)
     private val errorFlow = MutableStateFlow<String?>(null)
     private val identityResetFlow = MutableStateFlow<IdentityResetState?>(resetStore?.load())
-    private val profileIdentityFlow = MutableStateFlow<Pair<String?, Boolean>>(null to false)
+    private val profileIdentityFlow = MutableStateFlow(ProfileIdentitySnapshot())
     private val themeModeFlow = MutableStateFlow(themeRepo?.loadThemeMode() ?: ThemeMode.SYSTEM)
 
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 8)
@@ -99,7 +101,15 @@ class DoppelgangerViewModel(
             profileIdentityFlow,
             themeModeFlow,
         ) { choices, error, resetState, profileIdentity, themeMode ->
-            UiExtras(choices, error, resetState, profileIdentity.first, profileIdentity.second, themeMode)
+            UiExtras(
+                choices = choices,
+                error = error,
+                resetState = resetState,
+                profileAndroidId = profileIdentity.androidId,
+                hasWorkAdsSettings = profileIdentity.hasWorkAdsSettings,
+                crossProfileGuard = profileIdentity.crossProfileGuard,
+                themeMode = themeMode,
+            )
         }
     ) { isLoading, isBusy, sandbox, allApps, extras ->
         val (query, filter, sort) = extras.choices
@@ -153,6 +163,7 @@ class DoppelgangerViewModel(
             identityResetState = resetState,
             profileAndroidId = extras.profileAndroidId,
             hasWorkAdsSettings = extras.hasWorkAdsSettings,
+            crossProfileGuard = extras.crossProfileGuard,
             themeMode = extras.themeMode,
         )
     }.stateIn(
@@ -321,6 +332,14 @@ class DoppelgangerViewModel(
         }
     }
 
+    fun setCrossProfileGuard(bit: Int, enabled: Boolean) = mutate {
+        if (!ready()) return@mutate
+        if (!sandboxManager.setCrossProfileGuard(bit, enabled)) {
+            message("Android did not apply this policy.")
+        }
+        refreshInternal()
+    }
+
     fun toggleQuietMode(enabled: Boolean) = mutate {
         if (sandboxStateFlow.value !is SandboxState.Provisioned) return@mutate
         if (!sandboxManager.requestQuietMode(enabled)) message("Grant MODIFY_QUIET_MODE via ADB or toggle Work Apps in Quick Settings.")
@@ -416,6 +435,7 @@ class DoppelgangerViewModel(
         val initial = IdentityResetState(
             step = IdentityResetStep.DESTROYING,
             clones = snapshots,
+            crossProfileGuard = profileIdentityFlow.value.crossProfileGuard ?: 0,
         )
         persistResetState(initial)
         if (!sandboxManager.destroySandbox()) {
@@ -480,6 +500,20 @@ class DoppelgangerViewModel(
     private suspend fun runResetReinstallLocked(startState: IdentityResetState) {
         var state = startState
         persistResetState(state)
+        if (state.crossProfileGuard != 0) {
+            val failedBits = mutableListOf<Int>()
+            for (bit in CrossProfileGuard.ALL_BITS) {
+                if ((state.crossProfileGuard and bit) != 0) {
+                    val applied = runCatching {
+                        sandboxManager.setCrossProfileGuard(bit, true)
+                    }.getOrDefault(false)
+                    if (!applied) failedBits += bit
+                }
+            }
+            if (failedBits.isNotEmpty()) {
+                message("Some Cross-Profile Guard settings could not be restored (${failedBits.size}).")
+            }
+        }
         for (clone in state.remainingClones) {
             val outcome = sandboxManager.clonePackageForReset(clone.packageName)
             when (outcome) {
@@ -542,9 +576,14 @@ class DoppelgangerViewModel(
             ) {
                 val androidId = runCatching { sandboxManager.getProfileAndroidId() }.getOrNull()
                 val adsAvailable = runCatching { sandboxManager.hasWorkAdsSettings() }.getOrDefault(false)
-                androidId to adsAvailable
+                val guardMask = runCatching { sandboxManager.getCrossProfileGuard() }.getOrNull()
+                ProfileIdentitySnapshot(
+                    androidId = androidId,
+                    hasWorkAdsSettings = adsAvailable,
+                    crossProfileGuard = guardMask,
+                )
             } else {
-                null to false
+                ProfileIdentitySnapshot()
             }
             if (generation == refreshGeneration) {
                 sandboxStateFlow.value = sandbox
@@ -585,12 +624,19 @@ class DoppelgangerViewModel(
         super.onCleared()
     }
 
+    private data class ProfileIdentitySnapshot(
+        val androidId: String? = null,
+        val hasWorkAdsSettings: Boolean = false,
+        val crossProfileGuard: Int? = null,
+    )
+
     private data class UiExtras(
         val choices: Triple<String, AppFilter, AppSort>,
         val error: String?,
         val resetState: IdentityResetState?,
         val profileAndroidId: String?,
         val hasWorkAdsSettings: Boolean,
+        val crossProfileGuard: Int?,
         val themeMode: ThemeMode,
     )
 
