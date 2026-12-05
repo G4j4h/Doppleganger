@@ -102,17 +102,37 @@ line2"""
             assertEquals(12_345_678L, reloaded?.apkBytes)
             assertEquals(3, reloaded?.splitCount)
 
-            store.updateShortcutStyle(
+            val updated = store.updateShortcutStyle(
                 packageName = "com.example.legacy2",
                 label = "  Work\nLabel\u200B  ",
                 badgeColorKey = "rose",
                 badgeChar = "b",
             )
+            assertTrue(updated)
             val styled = FileCloneMetadataStore(tempDir).loadAll()["com.example.legacy2"]
             assertEquals("WorkLabel", styled?.customLabel)
             assertEquals("rose", styled?.badgeColorKey)
             assertEquals("B", styled?.badgeChar)
             assertEquals(12_345_678L, styled?.apkBytes)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `updateShortcutStyle is a no-op when clone metadata does not exist`() = runTest {
+        val tempDir = Files.createTempDirectory("doppelganger_style_noop").toFile()
+        try {
+            val store = FileCloneMetadataStore(tempDir)
+            val updated = store.updateShortcutStyle(
+                packageName = "com.example.removed",
+                label = "Ghost Clone",
+                badgeColorKey = "teal",
+                badgeChar = "G",
+            )
+            assertFalse("updateShortcutStyle must return false for missing clone", updated)
+            assertTrue("updateShortcutStyle must not recreate removed clone metadata", store.loadAll().isEmpty())
+            assertFalse("Store file should not be written on no-op", File(tempDir, FileCloneMetadataStore.FILE_V2).exists())
         } finally {
             tempDir.deleteRecursively()
         }

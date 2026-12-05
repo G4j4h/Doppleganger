@@ -20,26 +20,50 @@ import com.doppelganger.clone.model.BadgeColor
 import com.doppelganger.clone.model.InstalledAppInfo
 import com.doppelganger.clone.security.CloneLabelSanitizer
 import com.doppelganger.clone.security.PackageNameValidator
+import com.doppelganger.clone.ui.ShortcutSync
 import java.util.Locale
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+class ShortcutHelperSync(
+    context: Context,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : ShortcutSync {
+    private val appContext: Context = context.applicationContext
+
+    override suspend fun onCloneStyleChanged(app: InstalledAppInfo) = withContext(ioDispatcher) {
+        ShortcutHelper.updateIfPinned(appContext, app)
+    }
+
+    override suspend fun onClonesRemoved(packages: List<String>) = withContext(ioDispatcher) {
+        ShortcutHelper.disable(
+            appContext,
+            packages,
+            "Clone was removed from Doppelganger.",
+        )
+    }
+}
 
 object ShortcutHelper {
 
     enum class PinResult {
         REQUESTED,
         UPDATED_EXISTING,
+        UPDATE_FAILED,
         UNSUPPORTED,
     }
 
     private const val CANVAS_SIZE = 216
     private const val SAFE_ZONE_SIZE = 144
     private const val SAFE_ZONE_OFFSET = (CANVAS_SIZE - SAFE_ZONE_SIZE) / 2 // 36
-    private const val BADGE_CENTER_X = 160f
-    private const val BADGE_CENTER_Y = 56f
-    private const val BADGE_RADIUS = 22f
-    private const val BADGE_RING_RADIUS = 25.5f
+    // Centered at (108, 108), adaptive icons guarantee a circular safe zone of radius 66px.
+    // Distance from (108, 108) to (139, 77) is 43.84px; + ring radius 21px = 64.84px <= 65px.
+    private const val BADGE_CENTER_X = 139f
+    private const val BADGE_CENTER_Y = 77f
+    private const val BADGE_RADIUS = 18f
+    private const val BADGE_RING_RADIUS = 21f
+    private const val DANGLING_TRAILING_CHARS = "([{-–—/:;,•·"
 
     fun shortcutId(packageName: String): String =
         "clone_${PackageNameValidator.requireValidPackageName(packageName)}"
@@ -74,12 +98,12 @@ object ShortcutHelper {
             app.displayCloneName,
             CloneLabelSanitizer.MAX_LABEL_CODE_POINTS,
         ) ?: fallback.take(CloneLabelSanitizer.MAX_LABEL_CODE_POINTS)
-        val sanitizedShort = CloneLabelSanitizer.label(
+        val sanitizedShort = formatShortLabel(
             sanitizedLong,
             CloneLabelSanitizer.MAX_SHORT_LABEL_CODE_POINTS,
-        ) ?: fallback.take(CloneLabelSanitizer.MAX_SHORT_LABEL_CODE_POINTS)
+        )
 
-        val builder = ShortcutInfo.Builder(context, "clone_$validPkg")
+        val builder = ShortcutInfo.Builder(context, shortcutId(validPkg))
             .setShortLabel(sanitizedShort)
             .setLongLabel(sanitizedLong)
             .setIntent(launchIntent)
@@ -88,6 +112,35 @@ object ShortcutHelper {
             builder.setIcon(icon)
         }
         return builder.build()
+    }
+
+    internal fun formatShortLabel(
+        sanitizedLong: String,
+        maxCodePoints: Int = CloneLabelSanitizer.MAX_SHORT_LABEL_CODE_POINTS,
+    ): String {
+        val cleaned = CloneLabelSanitizer.label(sanitizedLong) ?: sanitizedLong.trim()
+        if (cleaned.isEmpty() || maxCodePoints <= 0) return cleaned
+        if (cleaned.codePointCount(0, cleaned.length) <= maxCodePoints) return cleaned
+        if (maxCodePoints == 1) {
+            return String(Character.toChars(cleaned.codePointAt(0)))
+        }
+
+        val endIdx = cleaned.offsetByCodePoints(0, maxCodePoints - 1)
+        var prefix = cleaned.substring(0, endIdx).trimEnd()
+        // If truncation split an opening parenthesis (e.g. "App Name (Clo"), drop the incomplete group.
+        val lastOpen = prefix.lastIndexOf('(')
+        val lastClose = prefix.lastIndexOf(')')
+        if (lastOpen > lastClose && lastOpen > 0) {
+            val beforeParen = prefix.substring(0, lastOpen).trimEnd()
+            if (beforeParen.isNotEmpty()) {
+                prefix = beforeParen
+            }
+        }
+        prefix = prefix.trimEnd { it.isWhitespace() || it in DANGLING_TRAILING_CHARS }
+        if (prefix.isEmpty()) {
+            prefix = cleaned.substring(0, endIdx).trimEnd()
+        }
+        return "$prefix…"
     }
 
     suspend fun requestPinCloneShortcut(
@@ -105,7 +158,7 @@ object ShortcutHelper {
 
         val icon = buildAdaptiveIcon(context, app, validPkg)
         val info = buildShortcutInfo(context, app, icon)
-        val id = info.id
+        val id = shortcutId(validPkg)
 
         runCatching { shortcutManager.enableShortcuts(listOf(id)) }
 
@@ -114,8 +167,10 @@ object ShortcutHelper {
         }.getOrDefault(false)
 
         if (alreadyPinned) {
-            runCatching { shortcutManager.updateShortcuts(listOf(info)) }
-            return@withContext PinResult.UPDATED_EXISTING
+            val updated = runCatching {
+                shortcutManager.updateShortcuts(listOf(info))
+            }.getOrDefault(false)
+            return@withContext if (updated) PinResult.UPDATED_EXISTING else PinResult.UPDATE_FAILED
         }
 
         val requested = runCatching {
@@ -127,7 +182,7 @@ object ShortcutHelper {
     fun updateIfPinned(context: Context, app: InstalledAppInfo) {
         if (!PackageNameValidator.isValidPackageName(app.packageName)) return
         val shortcutManager = context.getSystemService(ShortcutManager::class.java) ?: return
-        val id = "clone_${app.packageName}"
+        val id = shortcutId(app.packageName)
         val alreadyPinned = runCatching {
             shortcutManager.pinnedShortcuts.any { it.id == id }
         }.getOrDefault(false)
@@ -142,11 +197,26 @@ object ShortcutHelper {
     fun disable(context: Context, packageNames: List<String>, message: CharSequence) {
         val ids = packageNames
             .filter { PackageNameValidator.isValidPackageName(it) }
-            .map { "clone_$it" }
+            .map { shortcutId(it) }
             .distinct()
         if (ids.isEmpty()) return
         val shortcutManager = context.getSystemService(ShortcutManager::class.java) ?: return
         runCatching { shortcutManager.disableShortcuts(ids, message) }
+    }
+
+    internal fun cropAdaptiveViewport(adaptiveBitmap: Bitmap): Bitmap =
+        Bitmap.createBitmap(
+            adaptiveBitmap,
+            SAFE_ZONE_OFFSET,
+            SAFE_ZONE_OFFSET,
+            SAFE_ZONE_SIZE,
+            SAFE_ZONE_SIZE,
+        )
+
+    internal fun extractMonogramInitial(label: String): String {
+        val cleaned = CloneLabelSanitizer.label(label)
+        if (cleaned.isNullOrEmpty()) return "?"
+        return String(Character.toChars(cleaned.codePointAt(0))).uppercase(Locale.ROOT)
     }
 
     private fun buildAdaptiveIcon(
@@ -206,9 +276,7 @@ object ShortcutHelper {
             }
             canvas.drawRoundRect(safeRect, 28f, 28f, monogramBg)
 
-            val initial = (CloneLabelSanitizer.label(label)?.firstOrNull() ?: '?')
-                .toString()
-                .uppercase(Locale.ROOT)
+            val initial = extractMonogramInitial(label)
             val monogramText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.color = 0xFF1E293B.toInt()
                 textSize = 68f
@@ -220,7 +288,8 @@ object ShortcutHelper {
             canvas.drawText(initial, safeRect.centerX(), textY, monogramText)
         }
 
-        // Top-right badge inside the adaptive safe zone (bottom-right left empty for OS app badge).
+        // Top-right badge inside the circular adaptive safe zone (r <= 66px from center 108,108),
+        // keeping the bottom-right quadrant empty for the launcher's OS app badge.
         val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.color = Color.WHITE
             style = Paint.Style.FILL
@@ -235,7 +304,7 @@ object ShortcutHelper {
         val badgeGlyph = CloneLabelSanitizer.badgeChar(char) ?: "2"
         val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.color = Color.WHITE
-            textSize = 24f
+            textSize = 20f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }

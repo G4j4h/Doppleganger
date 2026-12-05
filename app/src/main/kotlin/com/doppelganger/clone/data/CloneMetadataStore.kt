@@ -28,7 +28,7 @@ interface CloneMetadataRepository {
         label: String?,
         badgeColorKey: String?,
         badgeChar: String?,
-    ) = Unit
+    ): Boolean = false
     suspend fun remove(packageName: String)
     suspend fun clearAll()
 }
@@ -80,20 +80,21 @@ class FileCloneMetadataStore(
         label: String?,
         badgeColorKey: String?,
         badgeChar: String?,
-    ) = withContext(ioDispatcher) {
+    ): Boolean = withContext(ioDispatcher) {
         PackageNameValidator.requireValidPackageName(packageName)
         val sanitizedLabel = CloneLabelSanitizer.label(label)
         val sanitizedColor = badgeColorKey?.let { BadgeColor.fromKey(it).key }
         val sanitizedChar = CloneLabelSanitizer.badgeChar(badgeChar)
         mutex.withLock {
             val current = readLocked().associateBy { it.packageName }.toMutableMap()
-            val existing = current[packageName]
-            current[packageName] = (existing ?: CloneMetadata(packageName = packageName)).copy(
+            val existing = current[packageName] ?: return@withContext false
+            current[packageName] = existing.copy(
                 customLabel = sanitizedLabel,
                 badgeColorKey = sanitizedColor,
                 badgeChar = sanitizedChar,
             )
             writeAtomicallyLocked(current.values.toList())
+            true
         }
     }
 

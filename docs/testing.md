@@ -37,6 +37,7 @@ Reports:
 - **`FailurePathRegressionTest`** — Preserved corrupt metadata; canceled/pending install and uninstall; untrusted Binder callback; stale agent Binder reconnect; foreign paused profile; Work-only catalog; stale refresh and duplicate install prevention; declared Quiet Mode permission.
 - **`PackageOperationStoreTest`** — Durable final OS results, missing-package rejection, one-use confirmation, canceled uninstall freeze restoration, late-result handling, expiry of stuck operations, and pruning of old results.
 - **`CloneTrampolineActivityTest`** — Pinned-shortcut trampoline launches only packages recorded in clone metadata.
+- **`ShortcutHelperTest` (Robolectric)** — Verifies circular adaptive-icon safe-zone badge placement (`r <= 66px`, bottom-right clear), explicit `FLAG_IMMUTABLE` pin callbacks, trampoline intent allowlist, in-place shortcut updates & failure handling, disable/re-enable lifecycle, Work-only monogram rendering (including supplementary Unicode code points), clean `shortLabel` truncation, and `ShortcutPinnedReceiver` package validation.
 - **`SystemCloneConsentTest`** — System-clone retention disclosure and explicit confirmation semantics. Robolectric native dialog positioning is not visual verification.
 
 ## 2. Emulator / Device Verification (`Android CLI`)

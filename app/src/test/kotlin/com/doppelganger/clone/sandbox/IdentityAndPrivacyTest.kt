@@ -12,6 +12,7 @@ import com.doppelganger.clone.model.PrivacyPreset
 import com.doppelganger.clone.model.SandboxState
 import com.doppelganger.clone.ui.DoppelgangerViewModel
 import com.doppelganger.clone.ui.ShortcutSync
+import com.doppelganger.clone.ui.UiEvent
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
@@ -221,8 +222,8 @@ class IdentityAndPrivacyTest {
         }
         val removedShortcuts = mutableListOf<List<String>>()
         val shortcutSync = object : ShortcutSync {
-            override fun onCloneStyleChanged(app: InstalledAppInfo) {}
-            override fun onClonesRemoved(packages: List<String>) {
+            override suspend fun onCloneStyleChanged(app: InstalledAppInfo) {}
+            override suspend fun onClonesRemoved(packages: List<String>) {
                 removedShortcuts += packages
             }
         }
@@ -298,6 +299,125 @@ class IdentityAndPrivacyTest {
         val cloneIndex = sandbox.callOrder.indexOf("clone:com.example.guarded")
         assertTrue("Expected guard re-apply to run before clone reinstall, order=${sandbox.callOrder}", guardIndex in 0 until cloneIndex)
     }
+
+    @Test
+    fun `startIdentityReset reads guard fresh and aborts when getCrossProfileGuard returns null`() = runTest {
+        val metadataStore = FileCloneMetadataStore(tempDir, dispatcher)
+        val resetStore = IdentityResetStore(tempDir)
+        metadataStore.upsert(CloneMetadata(packageName = "com.example.guarded", customLabel = "Guarded"))
+
+        val sandbox = TestResetSandbox().apply {
+            provisioned = true
+            installed["com.example.guarded"] = false
+            guardMask = CrossProfileGuard.BLOCK_WORK_TO_PERSONAL_CLIPBOARD
+        }
+        val vm = DoppelgangerViewModel(
+            catalogDataSource = TestResetCatalog(sandbox, metadataStore),
+            metadataRepo = metadataStore,
+            sandboxManager = sandbox,
+            resetStore = resetStore,
+        )
+        val events = mutableListOf<UiEvent>()
+        backgroundScope.launch(dispatcher) { vm.events.collect { events += it } }
+
+        // Even though cached profileIdentity had mask=1, fresh read now fails (returns null).
+        sandbox.guardMask = null
+        vm.startIdentityReset()
+
+        assertEquals("destroySandbox must not be called when guard read returns null", 0, sandbox.destroyCalls)
+        assertNull("Reset state must not be persisted when guard read returns null", resetStore.load())
+        assertTrue(
+            "Expected user-facing error message about Cross-Profile Guard",
+            events.any { it is UiEvent.ShowMessage && it.message.contains("Cross-Profile Guard") },
+        )
+    }
+
+    @Test
+    fun `identity reset persists failedGuardBits in COMPLETED state when guard restore fails`() = runTest {
+        val metadataStore = FileCloneMetadataStore(tempDir, dispatcher)
+        val resetStore = IdentityResetStore(tempDir)
+        metadataStore.upsert(CloneMetadata(packageName = "com.example.guarded", customLabel = "Guarded"))
+
+        val bothBits = CrossProfileGuard.BLOCK_WORK_TO_PERSONAL_CLIPBOARD or
+            CrossProfileGuard.BLOCK_PERSONAL_TO_WORK_DATA
+        val sandbox = TestResetSandbox().apply {
+            provisioned = true
+            installed["com.example.guarded"] = false
+            guardMask = bothBits
+        }
+
+        val vm1 = DoppelgangerViewModel(
+            catalogDataSource = TestResetCatalog(sandbox, metadataStore),
+            metadataRepo = metadataStore,
+            sandboxManager = sandbox,
+            resetStore = resetStore,
+        )
+        vm1.startIdentityReset()
+
+        // Fresh profile: restoring BLOCK_PERSONAL_TO_WORK_DATA fails.
+        sandbox.provisioned = true
+        sandbox.guardMask = 0
+        sandbox.failGuardBits = setOf(CrossProfileGuard.BLOCK_PERSONAL_TO_WORK_DATA)
+
+        val vm2 = DoppelgangerViewModel(
+            catalogDataSource = TestResetCatalog(sandbox, metadataStore),
+            metadataRepo = metadataStore,
+            sandboxManager = sandbox,
+            resetStore = resetStore,
+        )
+        backgroundScope.launch(dispatcher) { vm2.uiState.collect {} }
+
+        val finalState = vm2.uiState.value.identityResetState
+        assertNotNull(finalState)
+        assertEquals(IdentityResetStep.COMPLETED, finalState!!.step)
+        assertEquals(CrossProfileGuard.BLOCK_PERSONAL_TO_WORK_DATA, finalState.failedGuardBits)
+        assertEquals(CrossProfileGuard.BLOCK_PERSONAL_TO_WORK_DATA, resetStore.load()?.failedGuardBits)
+        assertEquals(CrossProfileGuard.BLOCK_WORK_TO_PERSONAL_CLIPBOARD, sandbox.guardMask)
+    }
+
+    @Test
+    fun `saveAndPinShortcut saves style before emitting RequestPinShortcut and skips pin when clone is removed`() = runTest {
+        val metadataStore = FileCloneMetadataStore(tempDir, dispatcher)
+        metadataStore.upsert(CloneMetadata(packageName = "com.example.chat", label = "Chat"))
+        val sandbox = TestResetSandbox().apply {
+            provisioned = true
+            installed["com.example.chat"] = false
+        }
+        var styleSyncCalls = 0
+        val shortcutSync = object : ShortcutSync {
+            override suspend fun onCloneStyleChanged(app: InstalledAppInfo) { styleSyncCalls++ }
+            override suspend fun onClonesRemoved(packages: List<String>) {}
+        }
+        val vm = DoppelgangerViewModel(
+            catalogDataSource = TestResetCatalog(sandbox, metadataStore),
+            metadataRepo = metadataStore,
+            sandboxManager = sandbox,
+            shortcutSync = shortcutSync,
+        )
+        val events = mutableListOf<UiEvent>()
+        backgroundScope.launch(dispatcher) { vm.uiState.collect {} }
+        backgroundScope.launch(dispatcher) { vm.events.collect { events += it } }
+
+        val app = vm.uiState.value.clonedApps.single()
+        vm.saveAndPinShortcut(app, "Work Chat", BadgeColor.TEAL, "W")
+
+        val stored = metadataStore.loadAll()["com.example.chat"]
+        assertEquals("Work Chat", stored?.customLabel)
+        assertEquals(BadgeColor.TEAL.key, stored?.badgeColorKey)
+        assertEquals("W", stored?.badgeChar)
+        assertEquals("saveAndPinShortcut must not trigger duplicate onCloneStyleChanged", 0, styleSyncCalls)
+        val pinEvent = events.filterIsInstance<UiEvent.RequestPinShortcut>().single()
+        assertEquals("Work Chat", pinEvent.app.customCloneLabel)
+        assertEquals(BadgeColor.TEAL, pinEvent.app.badgeColor)
+        assertEquals("W", pinEvent.app.badgeChar)
+
+        // Removed clone: saveAndPinShortcut must not recreate metadata or emit RequestPinShortcut.
+        events.clear()
+        metadataStore.remove("com.example.chat")
+        vm.saveAndPinShortcut(app, "Ghost", BadgeColor.ROSE, "G")
+        assertTrue(metadataStore.loadAll().isEmpty())
+        assertTrue(events.filterIsInstance<UiEvent.RequestPinShortcut>().isEmpty())
+    }
 }
 
 private class TestResetSandbox : CloneSandboxManager {
@@ -306,7 +426,9 @@ private class TestResetSandbox : CloneSandboxManager {
     val clearedPackages = mutableListOf<String>()
     val appliedPresets = mutableListOf<Pair<String, PrivacyPreset>>()
     val resetOutcomes = mutableMapOf<String, ResetCloneOutcome>()
-    var guardMask: Int = 0
+    var guardMask: Int? = 0
+    var failGuardBits: Set<Int> = emptySet()
+    var destroyCalls: Int = 0
     val callOrder = mutableListOf<String>()
 
     override suspend fun detectState(): SandboxState = if (provisioned) {
@@ -332,11 +454,13 @@ private class TestResetSandbox : CloneSandboxManager {
         return outcome
     }
 
-    override suspend fun getCrossProfileGuard(): Int = guardMask
+    override suspend fun getCrossProfileGuard(): Int? = guardMask
 
     override suspend fun setCrossProfileGuard(bit: Int, enabled: Boolean): Boolean {
         callOrder += "guard:$bit:$enabled"
-        guardMask = if (enabled) guardMask or bit else guardMask and bit.inv()
+        if (bit in failGuardBits) return false
+        val current = guardMask ?: 0
+        guardMask = if (enabled) current or bit else current and bit.inv()
         return true
     }
 
@@ -362,6 +486,7 @@ private class TestResetSandbox : CloneSandboxManager {
     override suspend fun openWorkAppDetails(packageName: String): Boolean = true
     override suspend fun requestQuietMode(enabled: Boolean): Boolean = true
     override suspend fun destroySandbox(): Boolean {
+        destroyCalls++
         installed.clear()
         provisioned = false
         return true

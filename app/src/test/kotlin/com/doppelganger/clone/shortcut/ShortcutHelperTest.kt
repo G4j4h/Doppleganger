@@ -1,11 +1,14 @@
 package com.doppelganger.clone.shortcut
 
 import android.app.Application
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.drawable.Icon
 import androidx.test.core.app.ApplicationProvider
 import com.doppelganger.clone.model.BadgeColor
 import com.doppelganger.clone.model.InstalledAppInfo
@@ -28,6 +31,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowShortcutManager
+import org.robolectric.util.ReflectionHelpers
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -48,7 +55,7 @@ class ShortcutHelperTest {
     }
 
     @Test
-    fun `rendered bitmap places badge in top-right and keeps bottom-right clear of badge color`() {
+    fun `rendered bitmap keeps badge inside r=66 circular safe zone in top-right and keeps bottom-right clear`() {
         val source = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).apply {
             eraseColor(Color.LTGRAY)
         }
@@ -66,30 +73,72 @@ class ShortcutHelperTest {
         val targetRgb = badgeColor.argb.toInt() and 0x00FFFFFF
         var topRightBadgePixels = 0
         var bottomRightBadgePixels = 0
+        var outsideSafeCircleBadgePixels = 0
+        val center = 108
+        val safeRadiusSq = 66 * 66
 
         for (y in 0 until rendered.height) {
-            for (x in rendered.width / 2 until rendered.width) {
+            for (x in 0 until rendered.width) {
                 val pixelRgb = rendered.getPixel(x, y) and 0x00FFFFFF
                 if (pixelRgb == targetRgb) {
-                    if (y < rendered.height / 2) {
+                    val dx = x - center
+                    val dy = y - center
+                    if (dx * dx + dy * dy > safeRadiusSq) {
+                        outsideSafeCircleBadgePixels++
+                    }
+                    if (x >= center && y < center) {
                         topRightBadgePixels++
-                    } else {
+                    } else if (x >= center && y >= center) {
                         bottomRightBadgePixels++
                     }
                 }
             }
         }
 
-        val centerPixel = rendered.getPixel(160, 56)
         assertTrue(
-            "Expected badge-colored pixels in top-right quadrant (found $topRightBadgePixels, centerPixel=0x${Integer.toHexString(centerPixel)})",
+            "Expected badge-colored pixels in top-right quadrant (found $topRightBadgePixels)",
             topRightBadgePixels > 200,
         )
         assertEquals(
-            "Bottom-right 25% region must stay clear of badge color to avoid OS badge overlap",
+            "Every badge-colored pixel must lie inside the r=66px circular adaptive safe zone",
+            0,
+            outsideSafeCircleBadgePixels,
+        )
+        assertEquals(
+            "Bottom-right quadrant must stay clear of badge color to avoid OS badge overlap",
             0,
             bottomRightBadgePixels,
         )
+
+        val viewport = ShortcutHelper.cropAdaptiveViewport(rendered)
+        assertEquals(144, viewport.width)
+        assertEquals(144, viewport.height)
+    }
+
+    @Test
+    fun `createPinnedCallback returns explicit immutable PendingIntent with packageName extra`() {
+        val sender = ShortcutHelper.createPinnedCallback(app, pkg)
+        assertNotNull(sender)
+
+        val expectedRequestCode = pkg.hashCode() and 0x7FFFFFFF
+        val lookupIntent = Intent(app, ShortcutPinnedReceiver::class.java)
+        val pendingIntent = PendingIntent.getBroadcast(
+            app,
+            expectedRequestCode,
+            lookupIntent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+        )
+        assertNotNull("Expected PendingIntent to be registered for ShortcutPinnedReceiver", pendingIntent)
+
+        val shadowPi = shadowOf(pendingIntent!!)
+        assertTrue("Pinned callback PendingIntent must be FLAG_IMMUTABLE", shadowPi.isImmutable)
+        val savedIntent = shadowPi.savedIntent
+        assertEquals(ComponentName(app, ShortcutPinnedReceiver::class.java), savedIntent.component)
+        assertEquals(
+            setOf(ShortcutPinnedReceiver.EXTRA_PACKAGE_NAME),
+            savedIntent.extras?.keySet(),
+        )
+        assertEquals(pkg, savedIntent.getStringExtra(ShortcutPinnedReceiver.EXTRA_PACKAGE_NAME))
     }
 
     @Test
@@ -100,7 +149,7 @@ class ShortcutHelperTest {
             icon = null,
         )
 
-        assertEquals("clone_$pkg", info.id)
+        assertEquals(ShortcutHelper.shortcutId(pkg), info.id)
         assertEquals("WorkChat", info.shortLabel.toString())
 
         val intent = info.intent
@@ -114,18 +163,56 @@ class ShortcutHelperTest {
     }
 
     @Test
+    fun `formatShortLabel truncates cleanly without dangling open parenthesis`() {
+        val fixtureShort = ShortcutHelper.formatShortLabel("Virtual Copies Fixture (Clone)")
+        assertEquals("Virtual Copies Fixture…", fixtureShort)
+        assertFalse(fixtureShort.endsWith("("))
+        assertTrue(fixtureShort.codePointCount(0, fixtureShort.length) <= 24)
+
+        val partialParenShort = ShortcutHelper.formatShortLabel("App With Long Name (Clone)")
+        assertEquals("App With Long Name…", partialParenShort)
+        assertFalse(partialParenShort.contains("("))
+
+        val singleWordShort = ShortcutHelper.formatShortLabel("A".repeat(30))
+        assertEquals("${"A".repeat(23)}…", singleWordShort)
+        assertEquals(24, singleWordShort.codePointCount(0, singleWordShort.length))
+
+        assertEquals("Work Fixture", ShortcutHelper.formatShortLabel("Work Fixture"))
+
+        val info = ShortcutHelper.buildShortcutInfo(
+            context = app,
+            app = sampleApp(label = "Virtual Copies Fixture", customLabel = null),
+            icon = null,
+        )
+        assertEquals("Virtual Copies Fixture…", info.shortLabel.toString())
+        assertEquals("Virtual Copies Fixture (Clone)", info.longLabel.toString())
+    }
+
+    @Test
     fun `requestPinCloneShortcut updates existing pinned shortcut in place`() = runTest {
         val initial = sampleApp(customLabel = "Chat Alpha", badgeColor = BadgeColor.INDIGO)
         val firstResult = ShortcutHelper.requestPinCloneShortcut(app, initial, ioDispatcher = dispatcher)
         assertEquals(ShortcutHelper.PinResult.REQUESTED, firstResult)
-        assertTrue(shortcutManager.pinnedShortcuts.any { it.id == "clone_$pkg" })
+        assertTrue(shortcutManager.pinnedShortcuts.any { it.id == ShortcutHelper.shortcutId(pkg) })
 
         val updated = sampleApp(customLabel = "Chat Beta", badgeColor = BadgeColor.TEAL, badgeChar = "B")
         val secondResult = ShortcutHelper.requestPinCloneShortcut(app, updated, ioDispatcher = dispatcher)
         assertEquals(ShortcutHelper.PinResult.UPDATED_EXISTING, secondResult)
 
-        val stored = shortcutManager.pinnedShortcuts.first { it.id == "clone_$pkg" }
+        val stored = shortcutManager.pinnedShortcuts.first { it.id == ShortcutHelper.shortcutId(pkg) }
         assertEquals("Chat Beta", stored.shortLabel.toString())
+    }
+
+    @Test
+    @Config(sdk = [34], shadows = [FailingUpdateShortcutManager::class])
+    fun `requestPinCloneShortcut returns UPDATE_FAILED when updateShortcuts fails`() = runTest {
+        val initial = sampleApp(customLabel = "Chat Alpha")
+        val firstResult = ShortcutHelper.requestPinCloneShortcut(app, initial, ioDispatcher = dispatcher)
+        assertEquals(ShortcutHelper.PinResult.REQUESTED, firstResult)
+
+        val updated = sampleApp(customLabel = "Chat Beta")
+        val secondResult = ShortcutHelper.requestPinCloneShortcut(app, updated, ioDispatcher = dispatcher)
+        assertEquals(ShortcutHelper.PinResult.UPDATE_FAILED, secondResult)
     }
 
     @Test
@@ -134,9 +221,24 @@ class ShortcutHelperTest {
         val firstResult = ShortcutHelper.requestPinCloneShortcut(app, initial, ioDispatcher = dispatcher)
         assertEquals(ShortcutHelper.PinResult.REQUESTED, firstResult)
 
+        val id = ShortcutHelper.shortcutId(pkg)
+        val activePinned = ReflectionHelpers.getStaticField<Map<String, ShortcutInfo>>(
+            ShadowShortcutManager::class.java,
+            "activePinnedShortcuts",
+        )
+        val disabledPinned = ReflectionHelpers.getStaticField<Map<String, ShortcutInfo>>(
+            ShadowShortcutManager::class.java,
+            "disabledPinnedShortcuts",
+        )
+        assertTrue("Newly pinned shortcut must be active", id in activePinned)
+        assertFalse("Newly pinned shortcut must not be disabled", id in disabledPinned)
+
         ShortcutHelper.disable(app, listOf(pkg), "Clone removed")
+        // ShadowShortcutManager tracks disabled pinned shortcuts in disabledPinnedShortcuts without
+        // mutating ShortcutInfo.mFlags, so verify both its disabled registry and rejection of re-pin.
+        assertTrue("Disabled shortcut must move to disabledPinnedShortcuts", id in disabledPinned)
+        assertFalse("Disabled shortcut must be removed from activePinnedShortcuts", id in activePinned)
         val rawInfo = ShortcutHelper.buildShortcutInfo(app, initial, null)
-        // ShadowShortcutManager rejects re-pinning a disabled ID until enableShortcuts() is called.
         assertThrows(IllegalArgumentException::class.java) {
             shortcutManager.requestPinShortcut(rawInfo, null)
         }
@@ -144,11 +246,11 @@ class ShortcutHelperTest {
         val updated = sampleApp(customLabel = "Chat Restored")
         val rePinResult = ShortcutHelper.requestPinCloneShortcut(app, updated, ioDispatcher = dispatcher)
         assertEquals(ShortcutHelper.PinResult.UPDATED_EXISTING, rePinResult)
-        assertEquals(
-            "Chat Restored",
-            shortcutManager.pinnedShortcuts.first { it.id == "clone_$pkg" }.shortLabel.toString(),
-        )
-        // Re-enabled: direct requestPinShortcut no longer throws for disabled state.
+        assertTrue("Re-pinned shortcut must be restored to activePinnedShortcuts", id in activePinned)
+        assertFalse("Re-pinned shortcut must be cleared from disabledPinnedShortcuts", id in disabledPinned)
+        val reEnabledShortcut = shortcutManager.pinnedShortcuts.first { it.id == id }
+        assertTrue("Re-pinned shortcut must report isEnabled == true", reEnabledShortcut.isEnabled)
+        assertEquals("Chat Restored", reEnabledShortcut.shortLabel.toString())
         val updatedInfo = ShortcutHelper.buildShortcutInfo(app, updated, null)
         assertTrue(shortcutManager.requestPinShortcut(updatedInfo, null))
     }
@@ -165,11 +267,39 @@ class ShortcutHelperTest {
         val result = ShortcutHelper.requestPinCloneShortcut(app, workOnly, ioDispatcher = dispatcher)
         assertEquals(ShortcutHelper.PinResult.REQUESTED, result)
 
+        val pinned = shortcutManager.pinnedShortcuts.first {
+            it.id == ShortcutHelper.shortcutId(workOnly.packageName)
+        }
+        val pinnedIcon = ReflectionHelpers.callInstanceMethod<Icon?>(pinned, "getIcon")
+        assertNotNull("Pinned work-only shortcut must include a rendered monogram icon", pinnedIcon)
+
         val bitmap = ShortcutHelper.renderShortcutBitmap(
             source = null,
             label = workOnly.label,
             color = workOnly.badgeColor,
             char = workOnly.badgeChar,
+        )
+        assertEquals(216, bitmap.width)
+        assertEquals(216, bitmap.height)
+        assertEquals(
+            "Center monogram pixel should match monogram background (0xFFE2E8F0)",
+            0xFFE2E8F0.toInt(),
+            bitmap.getPixel(108, 108),
+        )
+    }
+
+    @Test
+    fun `monogram extracts full supplementary Unicode code point without splitting surrogate pairs`() {
+        assertEquals("🦊", ShortcutHelper.extractMonogramInitial("🦊Fox"))
+        assertEquals("𠀀", ShortcutHelper.extractMonogramInitial("𠀀Test"))
+        assertEquals("V", ShortcutHelper.extractMonogramInitial("vault"))
+        assertEquals("?", ShortcutHelper.extractMonogramInitial("   "))
+
+        val bitmap = ShortcutHelper.renderShortcutBitmap(
+            source = null,
+            label = "🦊Fox",
+            color = BadgeColor.AMBER,
+            char = "F",
         )
         assertEquals(216, bitmap.width)
         assertEquals(216, bitmap.height)
@@ -226,4 +356,10 @@ class ShortcutHelperTest {
         badgeColor = badgeColor,
         badgeChar = badgeChar,
     )
+}
+
+@Implements(ShortcutManager::class)
+class FailingUpdateShortcutManager : ShadowShortcutManager() {
+    @Implementation
+    override fun updateShortcuts(shortcutInfoList: MutableList<ShortcutInfo>): Boolean = false
 }

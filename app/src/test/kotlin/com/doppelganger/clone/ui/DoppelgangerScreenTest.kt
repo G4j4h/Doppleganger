@@ -31,6 +31,8 @@ import com.doppelganger.clone.model.SandboxState
 import com.doppelganger.clone.model.ThemeMode
 import com.doppelganger.clone.sandbox.CloneSandboxManager
 import com.doppelganger.clone.sandbox.CrossProfileGuard
+import com.doppelganger.clone.sandbox.IdentityResetState
+import com.doppelganger.clone.sandbox.IdentityResetStep
 import com.doppelganger.clone.sandbox.SandboxPackageState
 import com.doppelganger.clone.ui.theme.DoppelgangerTheme
 import java.nio.file.Files
@@ -39,6 +41,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -98,7 +101,6 @@ class DoppelgangerScreenTest {
                     onLaunchClone = viewModel::launchClone,
                     onSetCloneFrozen = viewModel::setCloneFrozen,
                     onFreezeAllClones = viewModel::freezeAllClones,
-                    onPinShortcut = {},
                     onExportApk = {},
                     onOpenAppInfo = viewModel::openAppDetails,
                     onRenameClone = viewModel::renameClone,
@@ -154,7 +156,6 @@ class DoppelgangerScreenTest {
                     onLaunchClone = {},
                     onSetCloneFrozen = { _, _ -> },
                     onFreezeAllClones = {},
-                    onPinShortcut = {},
                     onExportApk = {},
                     onOpenAppInfo = {},
                     onRenameClone = { _, _ -> },
@@ -200,7 +201,6 @@ class DoppelgangerScreenTest {
                     onLaunchClone = viewModel::launchClone,
                     onSetCloneFrozen = viewModel::setCloneFrozen,
                     onFreezeAllClones = viewModel::freezeAllClones,
-                    onPinShortcut = {},
                     onExportApk = {},
                     onOpenAppInfo = viewModel::openAppDetails,
                     onRenameClone = viewModel::renameClone,
@@ -295,7 +295,6 @@ class DoppelgangerScreenTest {
                     onLaunchClone = {},
                     onSetCloneFrozen = { _, _ -> },
                     onFreezeAllClones = {},
-                    onPinShortcut = {},
                     onExportApk = {},
                     onOpenAppInfo = {},
                     onRenameClone = { _, _ -> },
@@ -364,7 +363,6 @@ class DoppelgangerScreenTest {
                     onLaunchClone = {},
                     onSetCloneFrozen = { _, _ -> },
                     onFreezeAllClones = {},
-                    onPinShortcut = {},
                     onExportApk = {},
                     onOpenAppInfo = {},
                     onRenameClone = { _, _ -> },
@@ -416,7 +414,6 @@ class DoppelgangerScreenTest {
                     onLaunchClone = viewModel::launchClone,
                     onSetCloneFrozen = viewModel::setCloneFrozen,
                     onFreezeAllClones = viewModel::freezeAllClones,
-                    onPinShortcut = {},
                     onConfirmPinShortcut = { _, label, color, char ->
                         confirmedLabel = label
                         confirmedColor = color
@@ -442,18 +439,22 @@ class DoppelgangerScreenTest {
         composeRule.onNodeWithTag("shortcut_label_input").assertTextContains("Telegram (Clone)")
         composeRule.onNodeWithTag("badge_color_teal")
             .performSemanticsAction(SemanticsActions.OnClick) { it() }
+        // Typing "w" over prefilled "2" must immediately replace it with "W" (M3).
+        composeRule.onNodeWithTag("badge_char_input").performTextInput("w")
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("badge_char_input").assertTextContains("W")
         composeRule.onNodeWithTag("confirm_pin_shortcut_button")
             .performSemanticsAction(SemanticsActions.OnClick) { it() }
         composeRule.waitForIdle()
 
-        assertEquals("Telegram (Clone)", confirmedLabel)
+        // Confirming unchanged prefilled default label must save null (L8).
+        assertNull("Unchanged default clone label must store null", confirmedLabel)
         assertEquals(BadgeColor.TEAL, confirmedColor)
-        assertEquals("2", confirmedChar)
+        assertEquals("W", confirmedChar)
     }
 
     @Test
-    fun `hub shows cross-profile guard switches, toggles callback, and marks only ANDROID_ID clipboard copy sensitive`() {
+    fun `hub shows cross-profile guard switches, refreshes on open, toggles callback, and marks only ANDROID_ID clipboard copy sensitive`() {
         fakeSandbox.isProvisioned = true
         fakeSandbox.guardMask = 0
         viewModel.refresh()
@@ -478,9 +479,9 @@ class DoppelgangerScreenTest {
                     onLaunchClone = viewModel::launchClone,
                     onSetCloneFrozen = viewModel::setCloneFrozen,
                     onFreezeAllClones = viewModel::freezeAllClones,
-                    onPinShortcut = {},
                     onExportApk = {},
                     onOpenAppInfo = viewModel::openAppDetails,
+                    onRefreshCrossProfileGuard = viewModel::refreshCrossProfileGuard,
                     onSetCrossProfileGuard = { bit, enabled ->
                         toggled += bit to enabled
                         viewModel.setCrossProfileGuard(bit, enabled)
@@ -493,9 +494,16 @@ class DoppelgangerScreenTest {
         }
         composeRule.waitForIdle()
 
+        // Simulate external change in Work Settings before Hub opens (L6).
+        fakeSandbox.guardMask = CrossProfileGuard.BLOCK_WORK_TO_PERSONAL_CLIPBOARD
+
         composeRule.onNodeWithTag("sandbox_settings_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("cross_profile_guard_section").assertExists()
+        assertEquals(
+            CrossProfileGuard.BLOCK_WORK_TO_PERSONAL_CLIPBOARD,
+            viewModel.uiState.value.crossProfileGuard,
+        )
 
         composeRule.onNodeWithTag("guard_block_personal_to_work_data")
             .performSemanticsAction(SemanticsActions.OnClick) { it() }
@@ -547,7 +555,6 @@ class DoppelgangerScreenTest {
                     onLaunchClone = {},
                     onSetCloneFrozen = { _, _ -> },
                     onFreezeAllClones = {},
-                    onPinShortcut = {},
                     onExportApk = {},
                     onOpenAppInfo = {},
                     onRenameClone = { _, _ -> },
@@ -562,6 +569,143 @@ class DoppelgangerScreenTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("guard_block_work_to_personal_clipboard").assertIsNotEnabled()
         composeRule.onNodeWithTag("guard_block_personal_to_work_data").assertIsNotEnabled()
+    }
+
+    @Test
+    fun `cross-profile guard switches are disabled when sandbox is disconnected`() {
+        composeRule.setContent {
+            DoppelgangerTheme {
+                DoppelgangerScreen(
+                    state = DoppelgangerUiState(
+                        isLoading = false,
+                        sandboxState = SandboxState.Provisioned(
+                            workUser = Process.myUserHandle(),
+                            isConnected = false,
+                            isQuietModeEnabled = false,
+                            canToggleQuietMode = true,
+                        ),
+                        crossProfileGuard = 0,
+                    ),
+                    snackbarHostState = remember { SnackbarHostState() },
+                    iconCache = null,
+                    onSearchChange = {},
+                    onFilterChange = {},
+                    onToggleSort = {},
+                    onRefresh = {},
+                    onStartProvisioning = {},
+                    onRequestCrossProfileConsent = {},
+                    onOpenSystemWorkSettings = {},
+                    onToggleQuietMode = {},
+                    onCloneApp = {},
+                    onLaunchClone = {},
+                    onSetCloneFrozen = { _, _ -> },
+                    onFreezeAllClones = {},
+                    onExportApk = {},
+                    onOpenAppInfo = {},
+                    onRenameClone = { _, _ -> },
+                    onRemoveClone = {},
+                    onDestroySandbox = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sandbox_settings_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("guard_block_work_to_personal_clipboard").assertIsNotEnabled()
+        composeRule.onNodeWithTag("guard_block_personal_to_work_data").assertIsNotEnabled()
+    }
+
+    @Test
+    fun `cross-profile guard switches are disabled when sandbox is paused`() {
+        composeRule.setContent {
+            DoppelgangerTheme {
+                DoppelgangerScreen(
+                    state = DoppelgangerUiState(
+                        isLoading = false,
+                        sandboxState = SandboxState.Provisioned(
+                            workUser = Process.myUserHandle(),
+                            isConnected = true,
+                            isQuietModeEnabled = true,
+                            canToggleQuietMode = true,
+                        ),
+                        crossProfileGuard = 0,
+                    ),
+                    snackbarHostState = remember { SnackbarHostState() },
+                    iconCache = null,
+                    onSearchChange = {},
+                    onFilterChange = {},
+                    onToggleSort = {},
+                    onRefresh = {},
+                    onStartProvisioning = {},
+                    onRequestCrossProfileConsent = {},
+                    onOpenSystemWorkSettings = {},
+                    onToggleQuietMode = {},
+                    onCloneApp = {},
+                    onLaunchClone = {},
+                    onSetCloneFrozen = { _, _ -> },
+                    onFreezeAllClones = {},
+                    onExportApk = {},
+                    onOpenAppInfo = {},
+                    onRenameClone = { _, _ -> },
+                    onRemoveClone = {},
+                    onDestroySandbox = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sandbox_settings_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("guard_block_work_to_personal_clipboard").assertIsNotEnabled()
+        composeRule.onNodeWithTag("guard_block_personal_to_work_data").assertIsNotEnabled()
+    }
+
+    @Test
+    fun `identity reset completed banner surfaces failed cross-profile guard restoration`() {
+        composeRule.setContent {
+            DoppelgangerTheme {
+                DoppelgangerScreen(
+                    state = DoppelgangerUiState(
+                        isLoading = false,
+                        sandboxState = SandboxState.Provisioned(
+                            workUser = Process.myUserHandle(),
+                            isConnected = true,
+                            isQuietModeEnabled = false,
+                            canToggleQuietMode = true,
+                        ),
+                        identityResetState = IdentityResetState(
+                            step = IdentityResetStep.COMPLETED,
+                            clones = emptyList(),
+                            restoredPackages = listOf("org.telegram.messenger"),
+                            failedGuardBits = CrossProfileGuard.BLOCK_PERSONAL_TO_WORK_DATA,
+                        ),
+                    ),
+                    snackbarHostState = remember { SnackbarHostState() },
+                    iconCache = null,
+                    onSearchChange = {},
+                    onFilterChange = {},
+                    onToggleSort = {},
+                    onRefresh = {},
+                    onStartProvisioning = {},
+                    onRequestCrossProfileConsent = {},
+                    onOpenSystemWorkSettings = {},
+                    onToggleQuietMode = {},
+                    onCloneApp = {},
+                    onLaunchClone = {},
+                    onSetCloneFrozen = { _, _ -> },
+                    onFreezeAllClones = {},
+                    onExportApk = {},
+                    onOpenAppInfo = {},
+                    onRenameClone = { _, _ -> },
+                    onRemoveClone = {},
+                    onDestroySandbox = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("identity_reset_failed_guard_note").assertIsDisplayed()
     }
 }
 

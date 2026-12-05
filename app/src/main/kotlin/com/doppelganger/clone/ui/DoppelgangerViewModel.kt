@@ -57,12 +57,13 @@ data class DoppelgangerUiState(
 sealed interface UiEvent {
     data class ShowMessage(val message: String) : UiEvent
     data class OpenPersonalAppInfo(val packageName: String) : UiEvent
+    data class RequestPinShortcut(val app: InstalledAppInfo) : UiEvent
     data object LaunchProvisioning : UiEvent
 }
 
 interface ShortcutSync {
-    fun onCloneStyleChanged(app: InstalledAppInfo)
-    fun onClonesRemoved(packages: List<String>)
+    suspend fun onCloneStyleChanged(app: InstalledAppInfo)
+    suspend fun onClonesRemoved(packages: List<String>)
 }
 
 class DoppelgangerViewModel(
@@ -272,29 +273,33 @@ class DoppelgangerViewModel(
         message("Renamed clone to $sanitized")
     }
 
-    fun saveShortcutStyle(
+    fun saveAndPinShortcut(
         app: InstalledAppInfo,
         label: String?,
-        colorKey: String?,
+        badgeColor: BadgeColor,
         badgeChar: String?,
     ) = mutate {
-        val sanitizedLabel = CloneLabelSanitizer.label(label)
-        val resolvedColor = BadgeColor.fromKey(colorKey)
+        val defaultName = CloneLabelSanitizer.label("${app.label} (Clone)")
+        val sanitizedLabel = CloneLabelSanitizer.label(label)?.takeUnless { it == defaultName }
         val sanitizedChar = CloneLabelSanitizer.badgeChar(badgeChar)
-        metadataRepo.updateShortcutStyle(
+        val saved = metadataRepo.updateShortcutStyle(
             packageName = app.packageName,
             label = sanitizedLabel,
-            badgeColorKey = resolvedColor.key,
+            badgeColorKey = badgeColor.key,
             badgeChar = sanitizedChar,
         )
+        if (!saved) {
+            message("Clone is no longer installed.")
+            return@mutate
+        }
         refreshInternal()
         val updatedApp = allAppsFlow.value.firstOrNull { it.packageName == app.packageName }
             ?: app.copy(
                 customCloneLabel = sanitizedLabel,
-                badgeColor = resolvedColor,
+                badgeColor = badgeColor,
                 badgeChar = sanitizedChar ?: "2",
             )
-        shortcutSync?.onCloneStyleChanged(updatedApp)
+        _events.tryEmit(UiEvent.RequestPinShortcut(updatedApp))
     }
 
     fun removeClone(app: InstalledAppInfo) = mutate {
@@ -329,6 +334,28 @@ class DoppelgangerViewModel(
         if (!ready()) return@mutate
         if (!sandboxManager.openWorkAdsSettings()) {
             message("Advertising ID settings are not available in the Work Sandbox.")
+        }
+    }
+
+    fun refreshCrossProfileGuard() {
+        if (mutationInFlight) return
+        viewModelScope.launch {
+            val sandbox = sandboxStateFlow.value
+            if (sandbox is SandboxState.Provisioned &&
+                sandbox.isConnected &&
+                !sandbox.isQuietModeEnabled
+            ) {
+                val guardMask = try {
+                    sandboxManager.getCrossProfileGuard()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                profileIdentityFlow.value = profileIdentityFlow.value.copy(
+                    crossProfileGuard = guardMask,
+                )
+            }
         }
     }
 
@@ -414,6 +441,17 @@ class DoppelgangerViewModel(
 
     fun startIdentityReset() = mutate {
         if (!ready()) return@mutate
+        val currentGuardMask = try {
+            sandboxManager.getCrossProfileGuard()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (currentGuardMask == null) {
+            message("Could not read Cross-Profile Guard settings from the Work Sandbox. Please refresh and try again.")
+            return@mutate
+        }
         val metadataMap = metadataRepo.loadAll()
         // Snapshot live frozen states + metadata before destroying the profile.
         val snapshots = allAppsFlow.value
@@ -435,7 +473,7 @@ class DoppelgangerViewModel(
         val initial = IdentityResetState(
             step = IdentityResetStep.DESTROYING,
             clones = snapshots,
-            crossProfileGuard = profileIdentityFlow.value.crossProfileGuard ?: 0,
+            crossProfileGuard = currentGuardMask,
         )
         persistResetState(initial)
         if (!sandboxManager.destroySandbox()) {
@@ -501,17 +539,30 @@ class DoppelgangerViewModel(
         var state = startState
         persistResetState(state)
         if (state.crossProfileGuard != 0) {
-            val failedBits = mutableListOf<Int>()
+            var failedGuardMask = state.failedGuardBits
             for (bit in CrossProfileGuard.ALL_BITS) {
                 if ((state.crossProfileGuard and bit) != 0) {
-                    val applied = runCatching {
+                    val applied = try {
                         sandboxManager.setCrossProfileGuard(bit, true)
-                    }.getOrDefault(false)
-                    if (!applied) failedBits += bit
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        false
+                    }
+                    failedGuardMask = if (applied) {
+                        failedGuardMask and bit.inv()
+                    } else {
+                        failedGuardMask or bit
+                    }
                 }
             }
-            if (failedBits.isNotEmpty()) {
-                message("Some Cross-Profile Guard settings could not be restored (${failedBits.size}).")
+            if (failedGuardMask != state.failedGuardBits) {
+                state = state.copy(failedGuardBits = failedGuardMask)
+                persistResetState(state)
+            }
+            if (failedGuardMask != 0) {
+                val failedCount = Integer.bitCount(failedGuardMask)
+                message("Some Cross-Profile Guard settings could not be restored ($failedCount).")
             }
         }
         for (clone in state.remainingClones) {
@@ -574,9 +625,27 @@ class DoppelgangerViewModel(
                 sandbox.isConnected &&
                 !sandbox.isQuietModeEnabled
             ) {
-                val androidId = runCatching { sandboxManager.getProfileAndroidId() }.getOrNull()
-                val adsAvailable = runCatching { sandboxManager.hasWorkAdsSettings() }.getOrDefault(false)
-                val guardMask = runCatching { sandboxManager.getCrossProfileGuard() }.getOrNull()
+                val androidId = try {
+                    sandboxManager.getProfileAndroidId()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                val adsAvailable = try {
+                    sandboxManager.hasWorkAdsSettings()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+                val guardMask = try {
+                    sandboxManager.getCrossProfileGuard()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
                 ProfileIdentitySnapshot(
                     androidId = androidId,
                     hasWorkAdsSettings = adsAvailable,

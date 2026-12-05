@@ -1,5 +1,6 @@
 package com.doppelganger.clone.ui
 
+import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -109,6 +110,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -124,6 +126,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -181,14 +184,12 @@ fun DoppelgangerScreen(
     onLaunchClone: (InstalledAppInfo) -> Unit,
     onSetCloneFrozen: (InstalledAppInfo, Boolean) -> Unit,
     onFreezeAllClones: () -> Unit,
-    onPinShortcut: (InstalledAppInfo) -> Unit,
-    onConfirmPinShortcut: (InstalledAppInfo, String?, BadgeColor, String) -> Unit = { app, label, color, char ->
-        onPinShortcut(app.copy(customCloneLabel = label, badgeColor = color, badgeChar = char))
-    },
+    onConfirmPinShortcut: (InstalledAppInfo, String?, BadgeColor, String) -> Unit = { _, _, _, _ -> },
     onExportApk: (InstalledAppInfo) -> Unit,
     onOpenAppInfo: (InstalledAppInfo) -> Unit,
     onOpenAppLocaleSettings: (InstalledAppInfo) -> Unit = {},
     onOpenAdsSettings: () -> Unit = {},
+    onRefreshCrossProfileGuard: () -> Unit = {},
     onSetCrossProfileGuard: (Int, Boolean) -> Unit = { _, _ -> },
     onRenameClone: (InstalledAppInfo, String) -> Unit,
     onRemoveClone: (InstalledAppInfo) -> Unit,
@@ -216,21 +217,14 @@ fun DoppelgangerScreen(
     var showDestroySandboxConfirm by rememberSaveable { mutableStateOf(false) }
 
     fun copyToClipboard(label: String, text: String, sensitive: Boolean = false) {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        val clip = ClipData.newPlainText(label, text).apply {
-            if (sensitive) {
-                val sensitiveKey = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    ClipDescription.EXTRA_IS_SENSITIVE
-                } else {
-                    "android.content.extra.IS_SENSITIVE"
-                }
-                description.extras = PersistableBundle().apply {
-                    putBoolean(sensitiveKey, true)
-                }
-            }
-        }
-        cm?.setPrimaryClip(clip)
+        copyTextToClipboard(context, label, text, sensitive)
         scope.launch { snackbarHostState.showSnackbar("Copied $label to clipboard") }
+    }
+
+    LaunchedEffect(showSandboxHubSheet) {
+        if (showSandboxHubSheet) {
+            onRefreshCrossProfileGuard()
+        }
     }
 
     Scaffold(
@@ -673,6 +667,7 @@ fun DoppelgangerScreen(
         CustomizeShortcutDialog(
             app = app,
             iconCache = iconCache,
+            isBusy = state.isBusy,
             onDismiss = { customizeShortcutDialogApp = null },
             onConfirm = { label, color, badgeChar ->
                 customizeShortcutDialogApp = null
@@ -2302,6 +2297,15 @@ private fun IdentityResetBannerCard(
                         },
                         style = MaterialTheme.typography.bodyMedium,
                     )
+                    if (resetState.failedGuardBits != 0) {
+                        val failedCount = Integer.bitCount(resetState.failedGuardBits)
+                        Text(
+                            text = "Cross-Profile Guard: $failedCount setting${if (failedCount == 1) "" else "s"} could not be restored. Review them in Sandbox & Identity.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("identity_reset_failed_guard_note"),
+                        )
+                    }
                     Button(onClick = onDismissSummary) { Text("Done") }
                 }
             }
@@ -2394,6 +2398,7 @@ private fun PrivacyPresetDialog(
 private fun CustomizeShortcutDialog(
     app: InstalledAppInfo,
     iconCache: AppIconCache?,
+    isBusy: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (label: String?, color: BadgeColor, badgeChar: String) -> Unit,
 ) {
@@ -2413,7 +2418,7 @@ private fun CustomizeShortcutDialog(
     }.value
 
     var previewBitmap by remember(app.packageName) { mutableStateOf<ImageBitmap?>(null) }
-    androidx.compose.runtime.LaunchedEffect(
+    LaunchedEffect(
         app.packageName,
         app.label,
         loadedIcon,
@@ -2422,12 +2427,15 @@ private fun CustomizeShortcutDialog(
     ) {
         val sourceBitmap = loadedIcon?.asAndroidBitmap()
         val rendered = withContext(Dispatchers.Default) {
-            ShortcutHelper.renderShortcutBitmap(
+            val full = ShortcutHelper.renderShortcutBitmap(
                 source = sourceBitmap,
                 label = app.label,
                 color = selectedColor,
                 char = badgeCharText,
             )
+            val viewport = ShortcutHelper.cropAdaptiveViewport(full)
+            full.recycle()
+            viewport
         }
         previewBitmap = rendered.asImageBitmap()
     }
@@ -2450,7 +2458,7 @@ private fun CustomizeShortcutDialog(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
+                        shape = CircleShape,
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.size(72.dp),
@@ -2460,6 +2468,7 @@ private fun CustomizeShortcutDialog(
                             Image(
                                 bitmap = preview,
                                 contentDescription = "Shortcut icon preview",
+                                contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .testTag("shortcut_preview_image"),
@@ -2544,8 +2553,13 @@ private fun CustomizeShortcutDialog(
                     onValueChange = { input ->
                         val filtered = input.trim().uppercase(Locale.ROOT)
                             .filter { it in 'A'..'Z' || it in '0'..'9' }
-                            .take(1)
-                        badgeCharText = filtered
+                        badgeCharText = when {
+                            filtered.isEmpty() -> ""
+                            filtered.length == 1 -> filtered
+                            badgeCharText.length == 1 && filtered.startsWith(badgeCharText) -> filtered.takeLast(1)
+                            badgeCharText.length == 1 && filtered.endsWith(badgeCharText) -> filtered.take(1)
+                            else -> filtered.takeLast(1)
+                        }
                     },
                     singleLine = true,
                     label = { Text("Badge character (A–Z or 0–9)") },
@@ -2559,10 +2573,13 @@ private fun CustomizeShortcutDialog(
         confirmButton = {
             Button(
                 onClick = {
+                    val defaultName = CloneLabelSanitizer.label("${app.label} (Clone)")
                     val sanitizedLabel = CloneLabelSanitizer.label(labelText)
+                        ?.takeUnless { it == defaultName }
                     val sanitizedChar = CloneLabelSanitizer.badgeChar(badgeCharText) ?: "2"
                     onConfirm(sanitizedLabel, selectedColor, sanitizedChar)
                 },
+                enabled = !isBusy,
                 modifier = Modifier.testTag("confirm_pin_shortcut_button"),
             ) {
                 Text("Pin to Home Screen")
@@ -2574,4 +2591,22 @@ private fun CustomizeShortcutDialog(
             }
         },
     )
+}
+
+@SuppressLint("InlinedApi")
+private fun copyTextToClipboard(
+    context: Context,
+    label: String,
+    text: String,
+    sensitive: Boolean,
+) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    val clip = ClipData.newPlainText(label, text).apply {
+        if (sensitive) {
+            description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+    }
+    cm?.setPrimaryClip(clip)
 }
