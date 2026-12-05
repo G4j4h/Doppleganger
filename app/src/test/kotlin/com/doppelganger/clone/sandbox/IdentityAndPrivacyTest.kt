@@ -5,11 +5,13 @@ import android.content.Intent
 import android.os.Process
 import com.doppelganger.clone.data.AppCatalogDataSource
 import com.doppelganger.clone.data.FileCloneMetadataStore
+import com.doppelganger.clone.model.BadgeColor
 import com.doppelganger.clone.model.CloneMetadata
 import com.doppelganger.clone.model.InstalledAppInfo
 import com.doppelganger.clone.model.PrivacyPreset
 import com.doppelganger.clone.model.SandboxState
 import com.doppelganger.clone.ui.DoppelgangerViewModel
+import com.doppelganger.clone.ui.ShortcutSync
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
@@ -197,6 +199,62 @@ class IdentityAndPrivacyTest {
         vm2.dismissIdentityResetSummary()
         assertNull(resetStore.load())
     }
+
+    @Test
+    fun `identity reset preserves customLabel, badge style, appLocale, lastDataResetEpochMs and does not disable shortcuts`() = runTest {
+        val metadataStore = FileCloneMetadataStore(tempDir, dispatcher)
+        val resetStore = IdentityResetStore(tempDir)
+        metadataStore.upsert(
+            CloneMetadata(
+                packageName = "com.example.styled",
+                customLabel = "Styled Work",
+                privacyPreset = PrivacyPreset.STRICT,
+                badgeColorKey = BadgeColor.TEAL.key,
+                badgeChar = "W",
+                appLocale = "ja-JP",
+                lastDataResetEpochMs = 1_700_000_000_000L,
+            )
+        )
+        val sandbox = TestResetSandbox().apply {
+            provisioned = true
+            installed["com.example.styled"] = false
+        }
+        val removedShortcuts = mutableListOf<List<String>>()
+        val shortcutSync = object : ShortcutSync {
+            override fun onCloneStyleChanged(app: InstalledAppInfo) {}
+            override fun onClonesRemoved(packages: List<String>) {
+                removedShortcuts += packages
+            }
+        }
+
+        val vm1 = DoppelgangerViewModel(
+            catalogDataSource = TestResetCatalog(sandbox, metadataStore),
+            metadataRepo = metadataStore,
+            sandboxManager = sandbox,
+            resetStore = resetStore,
+            shortcutSync = shortcutSync,
+        )
+        vm1.startIdentityReset()
+        assertTrue("startIdentityReset must not disable pinned shortcuts", removedShortcuts.isEmpty())
+
+        sandbox.provisioned = true
+        val vm2 = DoppelgangerViewModel(
+            catalogDataSource = TestResetCatalog(sandbox, metadataStore),
+            metadataRepo = metadataStore,
+            sandboxManager = sandbox,
+            resetStore = resetStore,
+            shortcutSync = shortcutSync,
+        )
+        backgroundScope.launch(dispatcher) { vm2.uiState.collect {} }
+
+        val restored = metadataStore.loadAll()["com.example.styled"]
+        assertNotNull(restored)
+        assertEquals("Styled Work", restored!!.customLabel)
+        assertEquals(BadgeColor.TEAL.key, restored.badgeColorKey)
+        assertEquals("W", restored.badgeChar)
+        assertEquals("ja-JP", restored.appLocale)
+        assertEquals(1_700_000_000_000L, restored.lastDataResetEpochMs)
+    }
 }
 
 private class TestResetSandbox : CloneSandboxManager {
@@ -282,6 +340,9 @@ private class TestResetCatalog(
                 cloneCreatedEpochMs = m?.createdEpochMs,
                 privacyPreset = m?.privacyPreset ?: PrivacyPreset.OFF,
                 lastDataResetEpochMs = m?.lastDataResetEpochMs,
+                appLocale = m?.appLocale,
+                badgeColor = BadgeColor.fromKey(m?.badgeColorKey),
+                badgeChar = m?.badgeChar ?: "2",
             )
         }
     }

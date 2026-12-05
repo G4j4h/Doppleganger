@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import com.doppelganger.clone.model.BadgeColor
 import com.doppelganger.clone.model.CloneMetadata
 import com.doppelganger.clone.model.InstalledAppInfo
 import com.doppelganger.clone.model.SandboxState
@@ -62,8 +63,12 @@ class AndroidAppCatalogRepository(
                     val previous = metadataMap[pkg]
                     if (entry.isSystemApp && previous == null) continue
                     val updated = (previous ?: CloneMetadata(pkg)).copy(
-                        label = entry.label, versionName = entry.versionName,
-                        isSystemApp = entry.isSystemApp, isFrozen = entry.isFrozen,
+                        label = entry.label,
+                        versionName = entry.versionName,
+                        isSystemApp = entry.isSystemApp,
+                        isFrozen = entry.isFrozen,
+                        apkBytes = entry.apkBytes.takeIf { it > 0L } ?: (previous?.apkBytes ?: 0L),
+                        splitCount = if (entry.apkBytes > 0L) entry.splitCount else (previous?.splitCount ?: 0),
                     )
                     if (updated != previous) metadataRepo.upsert(updated)
                     metadataMap[pkg] = updated
@@ -122,6 +127,8 @@ class AndroidAppCatalogRepository(
                             privacyPreset = meta?.privacyPreset ?: com.doppelganger.clone.model.PrivacyPreset.OFF,
                             lastDataResetEpochMs = meta?.lastDataResetEpochMs,
                             appLocale = meta?.appLocale,
+                            badgeColor = BadgeColor.fromKey(meta?.badgeColorKey),
+                            badgeChar = meta?.badgeChar ?: "2",
                         )
                     )
                 }
@@ -136,8 +143,8 @@ class AndroidAppCatalogRepository(
                             packageName = pkg,
                             label = sandboxEntry.label,
                             versionName = sandboxEntry.versionName,
-                            totalApkBytes = 0L,
-                            splitCount = 0,
+                            totalApkBytes = sandboxEntry.apkBytes,
+                            splitCount = sandboxEntry.splitCount,
                             isSystemApp = sandboxEntry.isSystemApp,
                             isInstalledInPersonal = false,
                             isClonedInSandbox = true,
@@ -147,6 +154,8 @@ class AndroidAppCatalogRepository(
                             privacyPreset = meta?.privacyPreset ?: com.doppelganger.clone.model.PrivacyPreset.OFF,
                             lastDataResetEpochMs = meta?.lastDataResetEpochMs,
                             appLocale = meta?.appLocale,
+                            badgeColor = BadgeColor.fromKey(meta?.badgeColorKey),
+                            badgeChar = meta?.badgeChar ?: "2",
                         )
                     )
                 }
@@ -156,7 +165,7 @@ class AndroidAppCatalogRepository(
                         if (pkg in seenPersonal || pkg == context.packageName) continue
                         out.add(InstalledAppInfo(
                             packageName = pkg, label = meta.label ?: pkg, versionName = meta.versionName,
-                            totalApkBytes = 0L, splitCount = 0, isSystemApp = meta.isSystemApp,
+                            totalApkBytes = meta.apkBytes, splitCount = meta.splitCount, isSystemApp = meta.isSystemApp,
                             isInstalledInPersonal = false, isClonedInSandbox = true,
                             isFrozenInSandbox = meta.isFrozen, customCloneLabel = meta.customLabel,
                             cloneCreatedEpochMs = meta.createdEpochMs, isSandboxStateKnown = false,
@@ -164,6 +173,8 @@ class AndroidAppCatalogRepository(
                             privacyPreset = meta.privacyPreset,
                             lastDataResetEpochMs = meta.lastDataResetEpochMs,
                             appLocale = meta.appLocale,
+                            badgeColor = BadgeColor.fromKey(meta.badgeColorKey),
+                            badgeChar = meta.badgeChar ?: "2",
                         ))
                     }
                 }

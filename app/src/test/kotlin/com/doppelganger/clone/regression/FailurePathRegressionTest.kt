@@ -98,6 +98,35 @@ class FailurePathRegressionTest {
         assertTrue("A tracked Work-only clone disappeared from the paused catalog", rows.any { it.packageName == pkg })
     }
 
+    @Test fun workOnlyCloneReportsApkSizeAndSplitCountFromSandboxAndOfflineCache() = runTest {
+        val workOnlyPkg = "com.example.workonly.sized"
+        val sandbox = object : CloneSandboxManager by FakeSandbox(paused = false) {
+            override suspend fun listSandboxPackages() = mapOf(
+                workOnlyPkg to SandboxPackageState(
+                    packageName = workOnlyPkg,
+                    label = "Work Vault",
+                    versionName = "2.1",
+                    isFrozen = false,
+                    isSystemApp = false,
+                    apkBytes = 42_000_000L,
+                    splitCount = 3,
+                )
+            )
+        }
+        val repo = AndroidAppCatalogRepository(app, store, sandbox, dispatcher)
+        val liveRows = repo.loadCatalog(sandbox.detectState())
+        val liveRow = liveRows.first { it.packageName == workOnlyPkg }
+        assertEquals(42_000_000L, liveRow.totalApkBytes)
+        assertEquals(3, liveRow.splitCount)
+
+        // When Work Profile is paused, offline catalog still shows the cached APK size & split count
+        val pausedSandbox = FakeSandbox(paused = true)
+        val pausedRepo = AndroidAppCatalogRepository(app, store, pausedSandbox, dispatcher)
+        val pausedRow = pausedRepo.loadCatalog(pausedSandbox.detectState()).first { it.packageName == workOnlyPkg }
+        assertEquals(42_000_000L, pausedRow.totalApkBytes)
+        assertEquals(3, pausedRow.splitCount)
+    }
+
     @Test fun invalidLegacyFileMustNotBeDeletedByRead() = runTest {
         val legacy = File(dir, FileCloneMetadataStore.FILE_LEGACY_V1)
         legacy.writeText("[{\"package\":\"$pkg\",\"name\":\"Recoverable label\"")

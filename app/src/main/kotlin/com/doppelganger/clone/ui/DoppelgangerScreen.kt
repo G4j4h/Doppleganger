@@ -9,8 +9,11 @@ import java.util.Date
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +29,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -39,6 +43,7 @@ import androidx.compose.material.icons.rounded.AddModerator
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BrightnessAuto
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -113,25 +118,36 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.doppelganger.clone.data.AppIconCache
 import com.doppelganger.clone.model.AppFilter
 import com.doppelganger.clone.model.AppSort
+import com.doppelganger.clone.model.BadgeColor
 import com.doppelganger.clone.model.InstalledAppInfo
 import com.doppelganger.clone.model.PrivacyPreset
 import com.doppelganger.clone.model.SandboxState
 import com.doppelganger.clone.model.ThemeMode
 import com.doppelganger.clone.sandbox.IdentityResetState
 import com.doppelganger.clone.sandbox.IdentityResetStep
+import com.doppelganger.clone.security.CloneLabelSanitizer
+import com.doppelganger.clone.shortcut.ShortcutHelper
 import com.doppelganger.clone.util.FormatUtils
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val CardShape = RoundedCornerShape(16.dp)
 private val RowShape = RoundedCornerShape(14.dp)
@@ -162,6 +178,9 @@ fun DoppelgangerScreen(
     onSetCloneFrozen: (InstalledAppInfo, Boolean) -> Unit,
     onFreezeAllClones: () -> Unit,
     onPinShortcut: (InstalledAppInfo) -> Unit,
+    onConfirmPinShortcut: (InstalledAppInfo, String?, BadgeColor, String) -> Unit = { app, label, color, char ->
+        onPinShortcut(app.copy(customCloneLabel = label, badgeColor = color, badgeChar = char))
+    },
     onExportApk: (InstalledAppInfo) -> Unit,
     onOpenAppInfo: (InstalledAppInfo) -> Unit,
     onOpenAppLocaleSettings: (InstalledAppInfo) -> Unit = {},
@@ -181,6 +200,7 @@ fun DoppelgangerScreen(
     val scope = rememberCoroutineScope()
 
     var selectedSheetApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
+    var customizeShortcutDialogApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
     var renameDialogApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
     var deleteDialogApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
     var resetDataDialogApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
@@ -554,7 +574,7 @@ fun DoppelgangerScreen(
                 },
                 onPinShortcut = {
                     selectedSheetApp = null
-                    onPinShortcut(app)
+                    customizeShortcutDialogApp = app
                 },
                 onCloneNow = {
                     selectedSheetApp = null
@@ -629,6 +649,18 @@ fun DoppelgangerScreen(
                 onDismiss = { showSandboxHubSheet = false },
             )
         }
+    }
+
+    customizeShortcutDialogApp?.let { app ->
+        CustomizeShortcutDialog(
+            app = app,
+            iconCache = iconCache,
+            onDismiss = { customizeShortcutDialogApp = null },
+            onConfirm = { label, color, badgeChar ->
+                customizeShortcutDialogApp = null
+                onConfirmPinShortcut(app, label, color, badgeChar)
+            },
+        )
     }
 
     renameDialogApp?.let { app ->
@@ -1062,7 +1094,14 @@ private fun CloneAppCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                AppIconView(packageName = app.packageName, label = app.label, iconCache = iconCache, badged = true)
+                AppIconView(
+                    packageName = app.packageName,
+                    label = app.label,
+                    iconCache = iconCache,
+                    badged = true,
+                    badgeColor = app.badgeColor,
+                    badgeChar = app.badgeChar,
+                )
                 Spacer(Modifier.width(12.dp))
                 Column(
                     modifier = Modifier.weight(1f),
@@ -1239,6 +1278,8 @@ private fun AppIconView(
     label: String,
     iconCache: AppIconCache?,
     badged: Boolean,
+    badgeColor: BadgeColor = BadgeColor.INDIGO,
+    badgeChar: String = "2",
 ) {
     val cached = iconCache?.getCached(packageName)
     val currentBitmap = cached ?: produceState<ImageBitmap?>(
@@ -1283,13 +1324,13 @@ private fun AppIconView(
                     .align(Alignment.BottomEnd)
                     .size(18.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary),
+                    .background(Color(badgeColor.argb)),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "2",
+                    text = badgeChar,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onPrimary,
+                    color = Color.White,
                     fontWeight = FontWeight.Bold,
                 )
             }
@@ -1339,6 +1380,8 @@ private fun AppActionsBottomSheet(
                 label = app.label,
                 iconCache = iconCache,
                 badged = app.isClonedInSandbox,
+                badgeColor = app.badgeColor,
+                badgeChar = app.badgeChar,
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
@@ -1465,7 +1508,11 @@ private fun AppActionsBottomSheet(
         ActionRow(
             icon = Icons.Rounded.Info,
             title = if (app.isClonedInSandbox) "Clone App Info" else "System App Info",
-            subtitle = "Inspect permissions, storage, and system details",
+            subtitle = if (app.isClonedInSandbox) {
+                "Storage, clear cache, force stop"
+            } else {
+                "Inspect permissions, storage, and system details"
+            },
             colors = sheetItemColors,
             onClick = onOpenAppInfo,
         )
@@ -2234,6 +2281,192 @@ private fun PrivacyPresetDialog(
                 modifier = Modifier.testTag("apply_privacy_preset_button"),
             ) {
                 Text("Apply")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@Composable
+private fun CustomizeShortcutDialog(
+    app: InstalledAppInfo,
+    iconCache: AppIconCache?,
+    onDismiss: () -> Unit,
+    onConfirm: (label: String?, color: BadgeColor, badgeChar: String) -> Unit,
+) {
+    var labelText by remember(app.packageName) { mutableStateOf(app.displayCloneName) }
+    var selectedColor by remember(app.packageName) { mutableStateOf(app.badgeColor) }
+    var badgeCharText by remember(app.packageName) { mutableStateOf(app.badgeChar) }
+
+    val cachedIcon = iconCache?.getCached(app.packageName)
+    val loadedIcon = cachedIcon ?: produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = app.packageName,
+        key2 = iconCache,
+    ) {
+        if (iconCache != null) {
+            value = iconCache.loadIcon(app.packageName)
+        }
+    }.value
+
+    var previewBitmap by remember(app.packageName) { mutableStateOf<ImageBitmap?>(null) }
+    androidx.compose.runtime.LaunchedEffect(
+        app.packageName,
+        app.label,
+        loadedIcon,
+        selectedColor,
+        badgeCharText,
+    ) {
+        val sourceBitmap = loadedIcon?.asAndroidBitmap()
+        val rendered = withContext(Dispatchers.Default) {
+            ShortcutHelper.renderShortcutBitmap(
+                source = sourceBitmap,
+                label = app.label,
+                color = selectedColor,
+                char = badgeCharText,
+            )
+        }
+        previewBitmap = rendered.asImageBitmap()
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier
+            .padding(horizontal = 24.dp)
+            .widthIn(min = 280.dp, max = 560.dp),
+        title = { Text("Customize Shortcut") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.size(72.dp),
+                    ) {
+                        val preview = previewBitmap
+                        if (preview != null) {
+                            Image(
+                                bitmap = preview,
+                                contentDescription = "Shortcut icon preview",
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("shortcut_preview_image"),
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLow),
+                            )
+                        }
+                    }
+                    Text(
+                        text = CloneLabelSanitizer.label(labelText) ?: app.displayCloneName,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                OutlinedTextField(
+                    value = labelText,
+                    onValueChange = { labelText = it },
+                    singleLine = true,
+                    label = { Text("Shortcut label") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("shortcut_label_input"),
+                )
+
+                Text(
+                    text = "Badge color",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    BadgeColor.entries.forEach { color ->
+                        val isSelected = selectedColor == color
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(Color(color.argb))
+                                .then(
+                                    if (isSelected) {
+                                        Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .selectable(
+                                    selected = isSelected,
+                                    onClick = { selectedColor = color },
+                                    role = Role.RadioButton,
+                                )
+                                .semantics {
+                                    contentDescription = color.key
+                                }
+                                .testTag("badge_color_${color.key}"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = badgeCharText,
+                    onValueChange = { input ->
+                        val filtered = input.trim().uppercase(Locale.ROOT)
+                            .filter { it in 'A'..'Z' || it in '0'..'9' }
+                            .take(1)
+                        badgeCharText = filtered
+                    },
+                    singleLine = true,
+                    label = { Text("Badge character (A–Z or 0–9)") },
+                    placeholder = { Text("2") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("badge_char_input"),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val sanitizedLabel = CloneLabelSanitizer.label(labelText)
+                    val sanitizedChar = CloneLabelSanitizer.badgeChar(badgeCharText) ?: "2"
+                    onConfirm(sanitizedLabel, selectedColor, sanitizedChar)
+                },
+                modifier = Modifier.testTag("confirm_pin_shortcut_button"),
+            ) {
+                Text("Pin to Home Screen")
             }
         },
         dismissButton = {

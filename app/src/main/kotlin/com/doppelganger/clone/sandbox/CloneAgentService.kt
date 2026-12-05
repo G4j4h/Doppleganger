@@ -18,6 +18,7 @@ import android.provider.Settings
 import android.util.Log
 import com.doppelganger.clone.model.PrivacyPreset
 import com.doppelganger.clone.security.PackageNameValidator
+import com.doppelganger.clone.util.FormatUtils
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -33,6 +34,8 @@ data class SandboxPackageState(
     val versionName: String,
     val isFrozen: Boolean,
     val isSystemApp: Boolean,
+    val apkBytes: Long = 0L,
+    val splitCount: Int = 0,
 )
 
 /**
@@ -75,6 +78,7 @@ class CloneAgentService : Service() {
 
                 val isSystem = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0
                 val label = runCatching { pm.getApplicationLabel(ai).toString() }.getOrDefault(pkg)
+                val (apkBytes, splitCount) = FormatUtils.calculateTotalApkBytes(ai)
                 result.add(
                     SandboxPackageState(
                         packageName = pkg,
@@ -82,6 +86,8 @@ class CloneAgentService : Service() {
                         versionName = pkgInfo.versionName ?: "",
                         isFrozen = isHidden,
                         isSystemApp = isSystem,
+                        apkBytes = apkBytes,
+                        splitCount = splitCount,
                     )
                 )
             }

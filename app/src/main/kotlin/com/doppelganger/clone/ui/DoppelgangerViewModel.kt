@@ -8,6 +8,7 @@ import com.doppelganger.clone.data.CloneMetadataRepository
 import com.doppelganger.clone.data.ThemePreferenceRepository
 import com.doppelganger.clone.model.AppFilter
 import com.doppelganger.clone.model.AppSort
+import com.doppelganger.clone.model.BadgeColor
 import com.doppelganger.clone.model.CloneMetadata
 import com.doppelganger.clone.model.InstalledAppInfo
 import com.doppelganger.clone.model.PrivacyPreset
@@ -19,6 +20,7 @@ import com.doppelganger.clone.sandbox.IdentityResetStep
 import com.doppelganger.clone.sandbox.IdentityResetStore
 import com.doppelganger.clone.sandbox.ResetCloneOutcome
 import com.doppelganger.clone.sandbox.ResetCloneSnapshot
+import com.doppelganger.clone.security.CloneLabelSanitizer
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,12 +58,18 @@ sealed interface UiEvent {
     data object LaunchProvisioning : UiEvent
 }
 
+interface ShortcutSync {
+    fun onCloneStyleChanged(app: InstalledAppInfo)
+    fun onClonesRemoved(packages: List<String>)
+}
+
 class DoppelgangerViewModel(
     private val catalogDataSource: AppCatalogDataSource,
     private val metadataRepo: CloneMetadataRepository,
     private val sandboxManager: CloneSandboxManager,
     private val resetStore: IdentityResetStore? = null,
     private val themeRepo: ThemePreferenceRepository? = null,
+    private val shortcutSync: ShortcutSync? = null,
 ) : ViewModel() {
 
     private val isLoadingFlow = MutableStateFlow(true)
@@ -209,6 +217,9 @@ class DoppelgangerViewModel(
                 label = app.label, versionName = app.versionName, isSystemApp = app.isSystemApp,
             ))
             refreshInternal()
+            val updatedApp = allAppsFlow.value.firstOrNull { it.packageName == app.packageName }
+                ?: app.copy(isClonedInSandbox = true)
+            shortcutSync?.onCloneStyleChanged(updatedApp)
             message("Isolated clone created: ${app.label}")
         } else {
             message("Clone was not completed for ${app.label}. No clone metadata was added.")
@@ -241,10 +252,38 @@ class DoppelgangerViewModel(
     }
 
     fun renameClone(app: InstalledAppInfo, newName: String) = mutate {
-        if (newName.isBlank()) return@mutate
-        metadataRepo.rename(app.packageName, newName.trim())
+        val sanitized = CloneLabelSanitizer.label(newName) ?: return@mutate
+        metadataRepo.rename(app.packageName, sanitized)
         refreshInternal()
-        message("Renamed clone to ${newName.trim()}")
+        val updatedApp = allAppsFlow.value.firstOrNull { it.packageName == app.packageName }
+            ?: app.copy(customCloneLabel = sanitized)
+        shortcutSync?.onCloneStyleChanged(updatedApp)
+        message("Renamed clone to $sanitized")
+    }
+
+    fun saveShortcutStyle(
+        app: InstalledAppInfo,
+        label: String?,
+        colorKey: String?,
+        badgeChar: String?,
+    ) = mutate {
+        val sanitizedLabel = CloneLabelSanitizer.label(label)
+        val resolvedColor = BadgeColor.fromKey(colorKey)
+        val sanitizedChar = CloneLabelSanitizer.badgeChar(badgeChar)
+        metadataRepo.updateShortcutStyle(
+            packageName = app.packageName,
+            label = sanitizedLabel,
+            badgeColorKey = resolvedColor.key,
+            badgeChar = sanitizedChar,
+        )
+        refreshInternal()
+        val updatedApp = allAppsFlow.value.firstOrNull { it.packageName == app.packageName }
+            ?: app.copy(
+                customCloneLabel = sanitizedLabel,
+                badgeColor = resolvedColor,
+                badgeChar = sanitizedChar ?: "2",
+            )
+        shortcutSync?.onCloneStyleChanged(updatedApp)
     }
 
     fun removeClone(app: InstalledAppInfo) = mutate {
@@ -253,6 +292,7 @@ class DoppelgangerViewModel(
         if (sandboxManager.removeClone(app.packageName)) {
             metadataRepo.remove(app.packageName)
             refreshInternal()
+            shortcutSync?.onClonesRemoved(listOf(app.packageName))
             message(if (app.isSystemApp) "System clone hidden. Its accounts and data are retained." else "Removed ${app.displayCloneName}")
         } else {
             message("Removal was not completed. Clone metadata was preserved.")
@@ -289,10 +329,14 @@ class DoppelgangerViewModel(
 
     fun destroySandbox() = mutate {
         if (!ready()) return@mutate
-        metadataRepo.loadAll()
+        val storedPackages = metadataRepo.loadAll().keys
+        val clonePackages = (storedPackages + allAppsFlow.value.filter { it.isClonedInSandbox }.map { it.packageName }).distinct()
         if (sandboxManager.destroySandbox()) {
             metadataRepo.clearAll()
             clearResetState()
+            if (clonePackages.isNotEmpty()) {
+                shortcutSync?.onClonesRemoved(clonePackages)
+            }
             message("Work Sandbox removed.")
             refreshInternal()
         } else message("Work Sandbox removal was not confirmed. Metadata was preserved.")
@@ -364,6 +408,9 @@ class DoppelgangerViewModel(
                     isSystemApp = app.isSystemApp,
                     wasFrozen = app.isFrozenInSandbox,
                     privacyPreset = meta?.privacyPreset ?: app.privacyPreset,
+                    badgeColorKey = meta?.badgeColorKey ?: app.badgeColor.key,
+                    badgeChar = meta?.badgeChar ?: app.badgeChar.takeIf { it != "2" },
+                    appLocale = meta?.appLocale ?: app.appLocale,
                 )
             }
         val initial = IdentityResetState(
@@ -437,14 +484,17 @@ class DoppelgangerViewModel(
             val outcome = sandboxManager.clonePackageForReset(clone.packageName)
             when (outcome) {
                 ResetCloneOutcome.SUCCEEDED -> {
+                    val existing = metadataRepo.loadAll()[clone.packageName]
                     metadataRepo.upsert(
-                        CloneMetadata(
-                            packageName = clone.packageName,
+                        (existing ?: CloneMetadata(packageName = clone.packageName)).copy(
                             customLabel = clone.customLabel,
                             label = clone.label,
                             isSystemApp = clone.isSystemApp,
                             isFrozen = clone.wasFrozen,
                             privacyPreset = clone.privacyPreset,
+                            badgeColorKey = clone.badgeColorKey,
+                            badgeChar = clone.badgeChar,
+                            appLocale = clone.appLocale,
                         )
                     )
                     if (clone.privacyPreset != PrivacyPreset.OFF) {
@@ -551,6 +601,7 @@ class DoppelgangerViewModel(
             sandboxManager: CloneSandboxManager,
             resetStore: IdentityResetStore? = null,
             themeRepo: ThemePreferenceRepository? = null,
+            shortcutSync: ShortcutSync? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -560,6 +611,7 @@ class DoppelgangerViewModel(
                     sandboxManager,
                     resetStore,
                     themeRepo,
+                    shortcutSync,
                 ) as T
             }
         }

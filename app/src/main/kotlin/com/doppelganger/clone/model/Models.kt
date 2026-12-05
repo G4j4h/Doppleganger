@@ -14,6 +14,22 @@ enum class PrivacyPreset(val code: Int, val displayName: String) {
     }
 }
 
+enum class BadgeColor(val key: String, val argb: Long) {
+    INDIGO("indigo", 0xFF3949ABL),
+    TEAL("teal", 0xFF00897BL),
+    AMBER("amber", 0xFFD97706L),
+    ROSE("rose", 0xFFE11D48L),
+    EMERALD("emerald", 0xFF059669L),
+    VIOLET("violet", 0xFF7C3AEDL),
+    CORAL("coral", 0xFFEA580CL),
+    SLATE("slate", 0xFF475569L);
+
+    companion object {
+        fun fromKey(key: String?): BadgeColor =
+            entries.firstOrNull { it.key == key } ?: INDIGO
+    }
+}
+
 @Serializable
 data class CloneMetadata(
     val packageName: String,
@@ -26,6 +42,10 @@ data class CloneMetadata(
     val privacyPreset: PrivacyPreset = PrivacyPreset.OFF,
     val lastDataResetEpochMs: Long? = null,
     val appLocale: String? = null,
+    val badgeColorKey: String? = null,
+    val badgeChar: String? = null,
+    val apkBytes: Long = 0L,
+    val splitCount: Int = 0,
 )
 
 @Serializable
@@ -51,6 +71,8 @@ data class InstalledAppInfo(
     val privacyPreset: PrivacyPreset = PrivacyPreset.OFF,
     val lastDataResetEpochMs: Long? = null,
     val appLocale: String? = null,
+    val badgeColor: BadgeColor = BadgeColor.INDIGO,
+    val badgeChar: String = "2",
 ) {
     val displayCloneName: String
         get() = customCloneLabel?.takeIf { it.isNotBlank() } ?: "$label (Clone)"

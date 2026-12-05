@@ -16,9 +16,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.assertTextContains
 import com.doppelganger.clone.data.AppCatalogDataSource
 import com.doppelganger.clone.data.FileCloneMetadataStore
 import com.doppelganger.clone.data.ThemePreferenceRepository
+import com.doppelganger.clone.model.BadgeColor
 import com.doppelganger.clone.model.InstalledAppInfo
 import com.doppelganger.clone.model.SandboxState
 import com.doppelganger.clone.model.ThemeMode
@@ -369,6 +371,77 @@ class DoppelgangerScreenTest {
         composeRule.onNodeWithTag("sandbox_settings_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("theme_mode_dark").assertIsSelected()
+    }
+
+    @Test
+    fun `pin shortcut opens customize dialog prefilled and returns chosen badge color`() {
+        fakeSandbox.isProvisioned = true
+        fakeSandbox.cloned["org.telegram.messenger"] = SandboxPackageState(
+            packageName = "org.telegram.messenger",
+            label = "Telegram",
+            versionName = "11.0",
+            isFrozen = false,
+            isSystemApp = false,
+        )
+        viewModel.refresh()
+
+        var confirmedColor: BadgeColor? = null
+        var confirmedLabel: String? = null
+        var confirmedChar: String? = null
+
+        composeRule.setContent {
+            val state by viewModel.uiState.collectAsState()
+            DoppelgangerTheme {
+                DoppelgangerScreen(
+                    state = state,
+                    snackbarHostState = remember { SnackbarHostState() },
+                    iconCache = null,
+                    onSearchChange = viewModel::onSearchQueryChange,
+                    onFilterChange = viewModel::onFilterChange,
+                    onToggleSort = viewModel::onToggleSort,
+                    onRefresh = viewModel::refresh,
+                    onStartProvisioning = {},
+                    onRequestCrossProfileConsent = {},
+                    onOpenSystemWorkSettings = {},
+                    onToggleQuietMode = viewModel::toggleQuietMode,
+                    onCloneApp = viewModel::cloneApp,
+                    onLaunchClone = viewModel::launchClone,
+                    onSetCloneFrozen = viewModel::setCloneFrozen,
+                    onFreezeAllClones = viewModel::freezeAllClones,
+                    onPinShortcut = {},
+                    onConfirmPinShortcut = { _, label, color, char ->
+                        confirmedLabel = label
+                        confirmedColor = color
+                        confirmedChar = char
+                    },
+                    onExportApk = {},
+                    onOpenAppInfo = viewModel::openAppDetails,
+                    onRenameClone = viewModel::renameClone,
+                    onRemoveClone = viewModel::removeClone,
+                    onDestroySandbox = viewModel::destroySandbox,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("clone_card_org.telegram.messenger").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Storage, clear cache, force stop").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Pin Home Screen Shortcut").performScrollTo()
+            .performSemanticsAction(SemanticsActions.OnClick) { it() }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("shortcut_label_input").assertTextContains("Telegram (Clone)")
+        composeRule.onNodeWithTag("badge_color_teal")
+            .performSemanticsAction(SemanticsActions.OnClick) { it() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("confirm_pin_shortcut_button")
+            .performSemanticsAction(SemanticsActions.OnClick) { it() }
+        composeRule.waitForIdle()
+
+        assertEquals("Telegram (Clone)", confirmedLabel)
+        assertEquals(BadgeColor.TEAL, confirmedColor)
+        assertEquals("2", confirmedChar)
     }
 }
 

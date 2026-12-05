@@ -1,7 +1,9 @@
 package com.doppelganger.clone.data
 
+import com.doppelganger.clone.model.BadgeColor
 import com.doppelganger.clone.model.CloneMetadata
 import com.doppelganger.clone.model.CloneMetadataFile
+import com.doppelganger.clone.security.CloneLabelSanitizer
 import com.doppelganger.clone.security.PackageNameValidator
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -21,6 +23,12 @@ interface CloneMetadataRepository {
     suspend fun loadAll(): Map<String, CloneMetadata>
     suspend fun upsert(metadata: CloneMetadata)
     suspend fun rename(packageName: String, newLabel: String)
+    suspend fun updateShortcutStyle(
+        packageName: String,
+        label: String?,
+        badgeColorKey: String?,
+        badgeChar: String?,
+    ) = Unit
     suspend fun remove(packageName: String)
     suspend fun clearAll()
 }
@@ -57,13 +65,34 @@ class FileCloneMetadataStore(
 
     override suspend fun rename(packageName: String, newLabel: String) = withContext(ioDispatcher) {
         PackageNameValidator.requireValidPackageName(packageName)
-        val trimmed = newLabel.trim()
-        if (trimmed.isEmpty()) return@withContext
+        val sanitized = CloneLabelSanitizer.label(newLabel) ?: return@withContext
         mutex.withLock {
             val current = readLocked().associateBy { it.packageName }.toMutableMap()
             val existing = current[packageName]
             current[packageName] = (existing ?: CloneMetadata(packageName = packageName))
-                .copy(customLabel = trimmed)
+                .copy(customLabel = sanitized)
+            writeAtomicallyLocked(current.values.toList())
+        }
+    }
+
+    override suspend fun updateShortcutStyle(
+        packageName: String,
+        label: String?,
+        badgeColorKey: String?,
+        badgeChar: String?,
+    ) = withContext(ioDispatcher) {
+        PackageNameValidator.requireValidPackageName(packageName)
+        val sanitizedLabel = CloneLabelSanitizer.label(label)
+        val sanitizedColor = badgeColorKey?.let { BadgeColor.fromKey(it).key }
+        val sanitizedChar = CloneLabelSanitizer.badgeChar(badgeChar)
+        mutex.withLock {
+            val current = readLocked().associateBy { it.packageName }.toMutableMap()
+            val existing = current[packageName]
+            current[packageName] = (existing ?: CloneMetadata(packageName = packageName)).copy(
+                customLabel = sanitizedLabel,
+                badgeColorKey = sanitizedColor,
+                badgeChar = sanitizedChar,
+            )
             writeAtomicallyLocked(current.values.toList())
         }
     }

@@ -72,4 +72,49 @@ line2"""
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `decodes v2 file without shortcut style or apk size keys with defaults and round trips new fields`() = runTest {
+        val tempDir = Files.createTempDirectory("doppelganger_v2_defaults").toFile()
+        try {
+            File(tempDir, FileCloneMetadataStore.FILE_V2).writeText(
+                """{"schemaVersion":2,"items":[{"packageName":"com.example.legacy2","customLabel":"Legacy 2","createdEpochMs":42}]}"""
+            )
+            val store = FileCloneMetadataStore(tempDir)
+            val initial = store.loadAll()["com.example.legacy2"]
+            assertNotNull(initial)
+            assertEquals(null, initial?.badgeColorKey)
+            assertEquals(null, initial?.badgeChar)
+            assertEquals(0L, initial?.apkBytes)
+            assertEquals(0, initial?.splitCount)
+
+            store.upsert(
+                initial!!.copy(
+                    badgeColorKey = "teal",
+                    badgeChar = "W",
+                    apkBytes = 12_345_678L,
+                    splitCount = 3,
+                )
+            )
+            val reloaded = FileCloneMetadataStore(tempDir).loadAll()["com.example.legacy2"]
+            assertEquals("teal", reloaded?.badgeColorKey)
+            assertEquals("W", reloaded?.badgeChar)
+            assertEquals(12_345_678L, reloaded?.apkBytes)
+            assertEquals(3, reloaded?.splitCount)
+
+            store.updateShortcutStyle(
+                packageName = "com.example.legacy2",
+                label = "  Work\nLabel\u200B  ",
+                badgeColorKey = "rose",
+                badgeChar = "b",
+            )
+            val styled = FileCloneMetadataStore(tempDir).loadAll()["com.example.legacy2"]
+            assertEquals("WorkLabel", styled?.customLabel)
+            assertEquals("rose", styled?.badgeColorKey)
+            assertEquals("B", styled?.badgeChar)
+            assertEquals(12_345_678L, styled?.apkBytes)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

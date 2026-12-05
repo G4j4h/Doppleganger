@@ -12,7 +12,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,16 +29,28 @@ import com.doppelganger.clone.data.ApkExporter
 import com.doppelganger.clone.data.AppIconCache
 import com.doppelganger.clone.data.FileCloneMetadataStore
 import com.doppelganger.clone.data.SharedPrefsThemePreferenceStore
+import com.doppelganger.clone.model.BadgeColor
+import com.doppelganger.clone.model.InstalledAppInfo
 import com.doppelganger.clone.model.ThemeMode
 import com.doppelganger.clone.sandbox.AndroidSandboxController
 import com.doppelganger.clone.sandbox.IdentityResetStore
+import com.doppelganger.clone.security.CloneLabelSanitizer
 import com.doppelganger.clone.shortcut.ShortcutHelper
+import com.doppelganger.clone.shortcut.ShortcutPinnedReceiver
 import com.doppelganger.clone.ui.DoppelgangerScreen
 import com.doppelganger.clone.ui.DoppelgangerViewModel
+import com.doppelganger.clone.ui.ShortcutSync
 import com.doppelganger.clone.ui.UiEvent
 import com.doppelganger.clone.ui.theme.DoppelgangerTheme
 import com.doppelganger.clone.ui.theme.resolveDarkTheme
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
 
@@ -49,6 +63,27 @@ class MainActivity : ComponentActivity() {
     }
     private val apkExporter by lazy { ApkExporter(applicationContext) }
     private val iconCache by lazy { AppIconCache(applicationContext) }
+    private val shortcutSync by lazy {
+        val appContext = applicationContext
+        val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        object : ShortcutSync {
+            override fun onCloneStyleChanged(app: InstalledAppInfo) {
+                ioScope.launch {
+                    ShortcutHelper.updateIfPinned(appContext, app)
+                }
+            }
+
+            override fun onClonesRemoved(packages: List<String>) {
+                ioScope.launch {
+                    ShortcutHelper.disable(
+                        appContext,
+                        packages,
+                        "Clone was removed from Doppelganger.",
+                    )
+                }
+            }
+        }
+    }
 
     private val viewModel: DoppelgangerViewModel by viewModels {
         DoppelgangerViewModel.factory(
@@ -57,6 +92,7 @@ class MainActivity : ComponentActivity() {
             sandboxController,
             resetStore,
             themePreferenceStore,
+            shortcutSync,
         )
     }
 
@@ -176,13 +212,62 @@ class MainActivity : ComponentActivity() {
                     onLaunchClone = viewModel::launchClone,
                     onSetCloneFrozen = viewModel::setCloneFrozen,
                     onFreezeAllClones = viewModel::freezeAllClones,
-                    onPinShortcut = { app ->
+                    onPinShortcut = { _ -> },
+                    onConfirmPinShortcut = { app, label, badgeColor, badgeChar ->
+                        val sanitizedLabel = CloneLabelSanitizer.label(label)
+                        val sanitizedChar = CloneLabelSanitizer.badgeChar(badgeChar) ?: "2"
+                        val styledApp = app.copy(
+                            customCloneLabel = sanitizedLabel,
+                            badgeColor = badgeColor,
+                            badgeChar = sanitizedChar,
+                        )
+                        viewModel.saveShortcutStyle(app, sanitizedLabel, badgeColor.key, sanitizedChar)
                         scope.launch {
-                            val pinned = ShortcutHelper.requestPinCloneShortcut(this@MainActivity, app)
-                            if (pinned) {
-                                snackbarHostState.showSnackbar("Requested shortcut for ${app.displayCloneName}")
-                            } else {
-                                snackbarHostState.showSnackbar("Launcher does not support pinned shortcuts.")
+                            val confirmed = CompletableDeferred<Boolean>()
+                            val listenJob = launch(start = CoroutineStart.UNDISPATCHED) {
+                                ShortcutPinnedReceiver.pinnedPackages.first { it == styledApp.packageName }
+                                confirmed.complete(true)
+                            }
+                            try {
+                                val callback = ShortcutHelper.createPinnedCallback(
+                                    this@MainActivity,
+                                    styledApp.packageName,
+                                )
+                                when (
+                                    ShortcutHelper.requestPinCloneShortcut(
+                                        this@MainActivity,
+                                        styledApp,
+                                        callback = callback,
+                                    )
+                                ) {
+                                    ShortcutHelper.PinResult.UPDATED_EXISTING -> {
+                                        snackbarHostState.showSnackbar(
+                                            "Updated home screen shortcut for ${styledApp.displayCloneName}"
+                                        )
+                                    }
+                                    ShortcutHelper.PinResult.UNSUPPORTED -> {
+                                        snackbarHostState.showSnackbar(
+                                            "Launcher does not support pinned shortcuts."
+                                        )
+                                    }
+                                    ShortcutHelper.PinResult.REQUESTED -> {
+                                        val pinned = withTimeoutOrNull(5_000L) { confirmed.await() } == true
+                                        if (pinned) {
+                                            snackbarHostState.showSnackbar("Pinned to home screen")
+                                        } else {
+                                            val result = snackbarHostState.showSnackbar(
+                                                message = "If nothing appeared, allow 'Home screen shortcuts' for Doppelganger",
+                                                actionLabel = "App Info",
+                                                duration = SnackbarDuration.Long,
+                                            )
+                                            if (result == SnackbarResult.ActionPerformed) {
+                                                openPersonalAppInfo(packageName)
+                                            }
+                                        }
+                                    }
+                                }
+                            } finally {
+                                listenJob.cancel()
                             }
                         }
                     },
