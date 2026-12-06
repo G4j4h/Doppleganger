@@ -30,14 +30,16 @@ Reports:
 
 ### Test Suites
 - **`PackageNameValidatorTest`** — Validates package-name and `.apk`/`.apks` filename allowlists against path traversal and injection.
-- **`CloneMetadataStoreTest`** — Verifies atomic JSON persistence with special characters (`{}"\n`) and automatic migration from legacy `v1` `clones.json`.
+- **`CloneLabelSanitizerTest`** — Label cleanup, code-point-safe truncation with a trailing ellipsis (no hard cut, no split surrogate pairs), and idempotence of stored labels.
+- **`CloneMetadataStoreTest`** — Verifies atomic JSON persistence with special characters (`{}"\n`) and automatic migration from legacy `v1` `clones.json`. Shortcut labels are stored in `shortcutLabel`, never in the clone name `customLabel`, and an over-long label is stored with a clean ellipsis.
 - **`ApkExporterAndProviderTest` (Robolectric)** — Verifies single `.apk` and multi-split `.apks` ZIP export, `ApkProvider` `projection` column filtering, read-only enforcement, and canonical path traversal blocking.
-- **`DoppelgangerScreenTest` (Robolectric + Compose Test Rule)** — Verifies `NotProvisioned` -> `Provisioned` UI transitions, cloning, freezing, bottom-sheet action reachability, and search empty states using `FakeSandboxManager` and `FakeCatalogDataSource`.
+- **`DoppelgangerScreenTest` (Robolectric + Compose Test Rule)** — Verifies `NotProvisioned` -> `Provisioned` UI transitions, cloning, freezing, bottom-sheet action reachability, search empty states, and the Customize Shortcut dialog (prefill, ellipsized preview, shortcut label kept apart from the clone name) using `FakeSandboxManager` and `FakeCatalogDataSource`.
 
 - **`FailurePathRegressionTest`** — Preserved corrupt metadata; canceled/pending install and uninstall; untrusted Binder callback; stale agent Binder reconnect; foreign paused profile; Work-only catalog; stale refresh and duplicate install prevention; declared Quiet Mode permission.
 - **`PackageOperationStoreTest`** — Durable final OS results, missing-package rejection, one-use confirmation, canceled uninstall freeze restoration, late-result handling, expiry of stuck operations, and pruning of old results.
 - **`CloneTrampolineActivityTest`** — Pinned-shortcut trampoline launches only packages recorded in clone metadata.
-- **`ShortcutHelperTest` (Robolectric)** — Verifies circular adaptive-icon safe-zone badge placement (`r <= 66px`, bottom-right clear), explicit `FLAG_IMMUTABLE` pin callbacks, trampoline intent allowlist, in-place shortcut updates & failure handling, disable/re-enable lifecycle, Work-only monogram rendering (including supplementary Unicode code points), clean `shortLabel` truncation, and `ShortcutPinnedReceiver` package validation.
+- **`ShortcutHelperTest` (Robolectric)** — Verifies circular adaptive-icon safe-zone badge placement (`r <= 66px`, bottom-right clear), explicit `FLAG_IMMUTABLE` pin callbacks, trampoline intent allowlist, in-place shortcut updates & failure handling, disable/re-enable lifecycle, Work-only monogram rendering (including supplementary Unicode code points), clean `shortLabel` and `longLabel` truncation with an ellipsis, shortcut-label override versus clone name, and `ShortcutPinnedReceiver` package validation.
+- **`IdentityAndPrivacyTest` (Robolectric)** — Privacy preset expansion, durable identity reset, saving a shortcut style without renaming the clone, and the Cross-Profile Guard write queue (taps during a slow write or another operation are applied in order, last tap per bit wins, a slow stale read cannot overwrite a newer toggle).
 - **`SystemCloneConsentTest`** — System-clone retention disclosure and explicit confirmation semantics. Robolectric native dialog positioning is not visual verification.
 
 ## 2. Emulator / Device Verification (`Android CLI`)

@@ -1893,8 +1893,8 @@ private fun SandboxIdentityHubSheet(
         // Cross-Profile Guard Card
         SectionHeader(title = "CROSS-PROFILE GUARD")
         val guardMask = state.crossProfileGuard
+        // Not gated on isBusy: the VM queues toggles while another operation runs, so no tap is lost.
         val canEditGuard = guardMask != null &&
-            !state.isBusy &&
             sandboxState is SandboxState.Provisioned &&
             sandboxState.isConnected &&
             !sandboxState.isQuietModeEnabled
@@ -2402,7 +2402,7 @@ private fun CustomizeShortcutDialog(
     onDismiss: () -> Unit,
     onConfirm: (label: String?, color: BadgeColor, badgeChar: String) -> Unit,
 ) {
-    var labelText by remember(app.packageName) { mutableStateOf(app.displayCloneName) }
+    var labelText by remember(app.packageName) { mutableStateOf(app.shortcutDisplayLabel) }
     var selectedColor by remember(app.packageName) { mutableStateOf(app.badgeColor) }
     var badgeCharText by remember(app.packageName) { mutableStateOf(app.badgeChar) }
 
@@ -2482,10 +2482,11 @@ private fun CustomizeShortcutDialog(
                         }
                     }
                     Text(
-                        text = CloneLabelSanitizer.label(labelText) ?: app.displayCloneName,
+                        text = CloneLabelSanitizer.ellipsizedLabel(labelText) ?: app.shortcutDisplayLabel,
                         style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("shortcut_preview_label"),
                     )
                 }
 
@@ -2573,9 +2574,7 @@ private fun CustomizeShortcutDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val defaultName = CloneLabelSanitizer.label("${app.label} (Clone)")
-                    val sanitizedLabel = CloneLabelSanitizer.label(labelText)
-                        ?.takeUnless { it == defaultName }
+                    val sanitizedLabel = app.shortcutLabelOverride(labelText)
                     val sanitizedChar = CloneLabelSanitizer.badgeChar(badgeCharText) ?: "2"
                     onConfirm(sanitizedLabel, selectedColor, sanitizedChar)
                 },

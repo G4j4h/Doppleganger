@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -110,10 +111,43 @@ line2"""
             )
             assertTrue(updated)
             val styled = FileCloneMetadataStore(tempDir).loadAll()["com.example.legacy2"]
-            assertEquals("WorkLabel", styled?.customLabel)
+            assertEquals("WorkLabel", styled?.shortcutLabel)
+            assertEquals("The clone name is a separate field", "Legacy 2", styled?.customLabel)
             assertEquals("rose", styled?.badgeColorKey)
             assertEquals("B", styled?.badgeChar)
             assertEquals(12_345_678L, styled?.apkBytes)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `updateShortcutStyle ellipsizes an over-long label, clears it with null, and never touches customLabel`() = runTest {
+        val tempDir = Files.createTempDirectory("doppelganger_style_label").toFile()
+        try {
+            val store = FileCloneMetadataStore(tempDir)
+            store.upsert(CloneMetadata(packageName = "com.example.styled", customLabel = "Renamed"))
+
+            store.updateShortcutStyle(
+                packageName = "com.example.styled",
+                label = "Virtual Copies Fixture Extremely Long Label Ellipsis Test",
+                badgeColorKey = "teal",
+                badgeChar = "W",
+            )
+            val long = store.loadAll().getValue("com.example.styled")
+            assertEquals(48, long.shortcutLabel!!.codePointCount(0, long.shortcutLabel!!.length))
+            assertTrue(long.shortcutLabel!!.endsWith("…"))
+            assertEquals("Renamed", long.customLabel)
+
+            store.updateShortcutStyle(
+                packageName = "com.example.styled",
+                label = null,
+                badgeColorKey = "teal",
+                badgeChar = "W",
+            )
+            val cleared = store.loadAll().getValue("com.example.styled")
+            assertNull(cleared.shortcutLabel)
+            assertEquals("Renamed", cleared.customLabel)
         } finally {
             tempDir.deleteRecursively()
         }

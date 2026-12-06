@@ -163,6 +163,65 @@ class ShortcutHelperTest {
     }
 
     @Test
+    fun `shortcut label override wins over the clone name and the default follows the clone name`() {
+        val overridden = ShortcutHelper.buildShortcutInfo(
+            context = app,
+            app = sampleApp(customLabel = "My Chat", shortcutLabel = "Home Chat"),
+            icon = null,
+        )
+        assertEquals("Home Chat", overridden.shortLabel.toString())
+        assertEquals("Home Chat", overridden.longLabel.toString())
+
+        val followsClone = ShortcutHelper.buildShortcutInfo(
+            context = app,
+            app = sampleApp(customLabel = "My Chat", shortcutLabel = null),
+            icon = null,
+        )
+        assertEquals("My Chat", followsClone.longLabel.toString())
+    }
+
+    @Test
+    fun `longLabel ends with a clean ellipsis instead of a hard cut at 48 code points`() {
+        val info = ShortcutHelper.buildShortcutInfo(
+            context = app,
+            app = sampleApp(shortcutLabel = "Virtual Copies Fixture Extremely Long Label Ellipsis Test"),
+            icon = null,
+        )
+        val long = info.longLabel.toString()
+        assertEquals("Virtual Copies Fixture Extremely Long Label Ell…", long)
+        assertTrue(long.codePointCount(0, long.length) <= 48)
+        assertEquals("Virtual Copies Fixture…", info.shortLabel.toString())
+
+        val exact = "B".repeat(48)
+        val exactInfo = ShortcutHelper.buildShortcutInfo(
+            context = app,
+            app = sampleApp(shortcutLabel = exact),
+            icon = null,
+        )
+        assertEquals("A label that fits is not touched", exact, exactInfo.longLabel.toString())
+    }
+
+    @Test
+    fun `longLabel truncation never splits a supplementary code point`() {
+        val emoji = "\uD83D\uDE00"
+        val label = "A".repeat(45) + emoji.repeat(6)
+        val info = ShortcutHelper.buildShortcutInfo(
+            context = app,
+            app = sampleApp(shortcutLabel = label),
+            icon = null,
+        )
+        val long = info.longLabel.toString()
+        assertTrue(long.endsWith("…"))
+        assertEquals(48, long.codePointCount(0, long.length))
+        var i = 0
+        while (i < long.length) {
+            val cp = long.codePointAt(i)
+            assertFalse("Unpaired surrogate in \"$long\"", cp in 0xD800..0xDFFF)
+            i += Character.charCount(cp)
+        }
+    }
+
+    @Test
     fun `formatShortLabel truncates cleanly without dangling open parenthesis`() {
         val fixtureShort = ShortcutHelper.formatShortLabel("Virtual Copies Fixture (Clone)")
         assertEquals("Virtual Copies Fixture…", fixtureShort)
@@ -339,6 +398,7 @@ class ShortcutHelperTest {
         packageName: String = pkg,
         label: String = "Chat",
         customLabel: String? = null,
+        shortcutLabel: String? = null,
         isInstalledInPersonal: Boolean = true,
         badgeColor: BadgeColor = BadgeColor.INDIGO,
         badgeChar: String = "2",
@@ -353,6 +413,7 @@ class ShortcutHelperTest {
         isClonedInSandbox = true,
         isFrozenInSandbox = false,
         customCloneLabel = customLabel,
+        shortcutLabel = shortcutLabel,
         badgeColor = badgeColor,
         badgeChar = badgeChar,
     )

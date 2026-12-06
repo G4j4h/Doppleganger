@@ -63,7 +63,6 @@ object ShortcutHelper {
     private const val BADGE_CENTER_Y = 77f
     private const val BADGE_RADIUS = 18f
     private const val BADGE_RING_RADIUS = 21f
-    private const val DANGLING_TRAILING_CHARS = "([{-–—/:;,•·"
 
     fun shortcutId(packageName: String): String =
         "clone_${PackageNameValidator.requireValidPackageName(packageName)}"
@@ -94,10 +93,10 @@ object ShortcutHelper {
         }
 
         val fallback = CloneLabelSanitizer.label(app.label) ?: validPkg
-        val sanitizedLong = CloneLabelSanitizer.label(
-            app.displayCloneName,
+        val sanitizedLong = CloneLabelSanitizer.ellipsizedLabel(
+            app.shortcutDisplayLabel,
             CloneLabelSanitizer.MAX_LABEL_CODE_POINTS,
-        ) ?: fallback.take(CloneLabelSanitizer.MAX_LABEL_CODE_POINTS)
+        ) ?: CloneLabelSanitizer.ellipsize(fallback, CloneLabelSanitizer.MAX_LABEL_CODE_POINTS)
         val sanitizedShort = formatShortLabel(
             sanitizedLong,
             CloneLabelSanitizer.MAX_SHORT_LABEL_CODE_POINTS,
@@ -118,29 +117,8 @@ object ShortcutHelper {
         sanitizedLong: String,
         maxCodePoints: Int = CloneLabelSanitizer.MAX_SHORT_LABEL_CODE_POINTS,
     ): String {
-        val cleaned = CloneLabelSanitizer.label(sanitizedLong) ?: sanitizedLong.trim()
-        if (cleaned.isEmpty() || maxCodePoints <= 0) return cleaned
-        if (cleaned.codePointCount(0, cleaned.length) <= maxCodePoints) return cleaned
-        if (maxCodePoints == 1) {
-            return String(Character.toChars(cleaned.codePointAt(0)))
-        }
-
-        val endIdx = cleaned.offsetByCodePoints(0, maxCodePoints - 1)
-        var prefix = cleaned.substring(0, endIdx).trimEnd()
-        // If truncation split an opening parenthesis (e.g. "App Name (Clo"), drop the incomplete group.
-        val lastOpen = prefix.lastIndexOf('(')
-        val lastClose = prefix.lastIndexOf(')')
-        if (lastOpen > lastClose && lastOpen > 0) {
-            val beforeParen = prefix.substring(0, lastOpen).trimEnd()
-            if (beforeParen.isNotEmpty()) {
-                prefix = beforeParen
-            }
-        }
-        prefix = prefix.trimEnd { it.isWhitespace() || it in DANGLING_TRAILING_CHARS }
-        if (prefix.isEmpty()) {
-            prefix = cleaned.substring(0, endIdx).trimEnd()
-        }
-        return "$prefix…"
+        val cleaned = CloneLabelSanitizer.label(sanitizedLong, Int.MAX_VALUE) ?: sanitizedLong.trim()
+        return CloneLabelSanitizer.ellipsize(cleaned, maxCodePoints)
     }
 
     suspend fun requestPinCloneShortcut(

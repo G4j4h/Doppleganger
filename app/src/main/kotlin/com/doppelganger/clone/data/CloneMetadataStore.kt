@@ -82,14 +82,15 @@ class FileCloneMetadataStore(
         badgeChar: String?,
     ): Boolean = withContext(ioDispatcher) {
         PackageNameValidator.requireValidPackageName(packageName)
-        val sanitizedLabel = CloneLabelSanitizer.label(label)
+        val sanitizedLabel = CloneLabelSanitizer.ellipsizedLabel(label)
         val sanitizedColor = badgeColorKey?.let { BadgeColor.fromKey(it).key }
         val sanitizedChar = CloneLabelSanitizer.badgeChar(badgeChar)
         mutex.withLock {
             val current = readLocked().associateBy { it.packageName }.toMutableMap()
             val existing = current[packageName] ?: return@withContext false
+            // The shortcut label is stored apart from customLabel, which is the clone name shown in the app.
             current[packageName] = existing.copy(
-                customLabel = sanitizedLabel,
+                shortcutLabel = sanitizedLabel,
                 badgeColorKey = sanitizedColor,
                 badgeChar = sanitizedChar,
             )

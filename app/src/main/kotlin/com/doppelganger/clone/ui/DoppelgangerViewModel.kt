@@ -173,6 +173,11 @@ class DoppelgangerViewModel(
         initialValue = DoppelgangerUiState(themeMode = themeModeFlow.value),
     )
 
+    // Guard toggles are never dropped while another mutation runs: they queue here (latest value per bit)
+    // and are written one after another once the VM is free. Declared before init: refresh() may run inline.
+    private val pendingGuardWrites = LinkedHashMap<Int, Boolean>()
+    private var guardWriteVersion = 0L
+
     init {
         refresh()
     }
@@ -217,6 +222,7 @@ class DoppelgangerViewModel(
             } finally {
                 mutationInFlight = false
                 isBusyFlow.value = false
+                drainPendingGuardWrites()
             }
         }
     }
@@ -279,8 +285,7 @@ class DoppelgangerViewModel(
         badgeColor: BadgeColor,
         badgeChar: String?,
     ) = mutate {
-        val defaultName = CloneLabelSanitizer.label("${app.label} (Clone)")
-        val sanitizedLabel = CloneLabelSanitizer.label(label)?.takeUnless { it == defaultName }
+        val sanitizedLabel = app.shortcutLabelOverride(label)
         val sanitizedChar = CloneLabelSanitizer.badgeChar(badgeChar)
         val saved = metadataRepo.updateShortcutStyle(
             packageName = app.packageName,
@@ -295,7 +300,7 @@ class DoppelgangerViewModel(
         refreshInternal()
         val updatedApp = allAppsFlow.value.firstOrNull { it.packageName == app.packageName }
             ?: app.copy(
-                customCloneLabel = sanitizedLabel,
+                shortcutLabel = sanitizedLabel,
                 badgeColor = badgeColor,
                 badgeChar = sanitizedChar ?: "2",
             )
@@ -338,8 +343,9 @@ class DoppelgangerViewModel(
     }
 
     fun refreshCrossProfileGuard() {
-        if (mutationInFlight) return
+        if (mutationInFlight || pendingGuardWrites.isNotEmpty()) return
         viewModelScope.launch {
+            val version = guardWriteVersion
             val sandbox = sandboxStateFlow.value
             if (sandbox is SandboxState.Provisioned &&
                 sandbox.isConnected &&
@@ -352,6 +358,8 @@ class DoppelgangerViewModel(
                 } catch (_: Exception) {
                     null
                 }
+                // A toggle tapped while this read was in flight is newer than the mask we just read.
+                if (version != guardWriteVersion || mutationInFlight || pendingGuardWrites.isNotEmpty()) return@launch
                 profileIdentityFlow.value = profileIdentityFlow.value.copy(
                     crossProfileGuard = guardMask,
                 )
@@ -359,12 +367,41 @@ class DoppelgangerViewModel(
         }
     }
 
-    fun setCrossProfileGuard(bit: Int, enabled: Boolean) = mutate {
-        if (!ready()) return@mutate
-        if (!sandboxManager.setCrossProfileGuard(bit, enabled)) {
-            message("Android did not apply this policy.")
+    fun setCrossProfileGuard(bit: Int, enabled: Boolean) {
+        if (CrossProfileGuard.restrictionFor(bit) == null) return
+        guardWriteVersion++
+        // Show the tapped state right away; refreshInternal() replaces it with what Android really applied.
+        val snapshot = profileIdentityFlow.value
+        snapshot.crossProfileGuard?.let { mask ->
+            profileIdentityFlow.value = snapshot.copy(
+                crossProfileGuard = if (enabled) mask or bit else mask and bit.inv(),
+            )
         }
-        refreshInternal()
+        pendingGuardWrites.remove(bit)
+        pendingGuardWrites[bit] = enabled
+        if (!mutationInFlight) drainPendingGuardWrites()
+    }
+
+    private fun drainPendingGuardWrites() {
+        if (pendingGuardWrites.isEmpty() || mutationInFlight) return
+        mutate {
+            try {
+                if (ready()) {
+                    while (pendingGuardWrites.isNotEmpty()) {
+                        val (bit, enabled) = pendingGuardWrites.entries.first().let { it.key to it.value }
+                        pendingGuardWrites.remove(bit)
+                        if (!sandboxManager.setCrossProfileGuard(bit, enabled)) {
+                            message("Android did not apply this policy.")
+                        }
+                    }
+                } else {
+                    pendingGuardWrites.clear()
+                }
+            } finally {
+                // Re-read from Android after the writes instead of trusting the optimistic mask.
+                refreshInternal()
+            }
+        }
     }
 
     fun toggleQuietMode(enabled: Boolean) = mutate {
@@ -462,6 +499,7 @@ class DoppelgangerViewModel(
                     packageName = app.packageName,
                     label = app.label,
                     customLabel = meta?.customLabel ?: app.customCloneLabel,
+                    shortcutLabel = meta?.shortcutLabel ?: app.shortcutLabel,
                     isSystemApp = app.isSystemApp,
                     wasFrozen = app.isFrozenInSandbox,
                     privacyPreset = meta?.privacyPreset ?: app.privacyPreset,
@@ -573,6 +611,7 @@ class DoppelgangerViewModel(
                     metadataRepo.upsert(
                         (existing ?: CloneMetadata(packageName = clone.packageName)).copy(
                             customLabel = clone.customLabel,
+                            shortcutLabel = clone.shortcutLabel,
                             label = clone.label,
                             isSystemApp = clone.isSystemApp,
                             isFrozen = clone.wasFrozen,

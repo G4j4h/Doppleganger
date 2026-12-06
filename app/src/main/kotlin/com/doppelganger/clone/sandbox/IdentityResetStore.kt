@@ -28,6 +28,7 @@ data class ResetCloneSnapshot(
     val badgeColorKey: String? = null,
     val badgeChar: String? = null,
     val appLocale: String? = null,
+    val shortcutLabel: String? = null,
 )
 
 @Serializable

@@ -1,6 +1,7 @@
 package com.doppelganger.clone.model
 
 import android.os.UserHandle
+import com.doppelganger.clone.security.CloneLabelSanitizer
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -46,6 +47,8 @@ data class CloneMetadata(
     val badgeChar: String? = null,
     val apkBytes: Long = 0L,
     val splitCount: Int = 0,
+    /** Pinned-shortcut label. Separate from [customLabel], which is the clone's name in the app. */
+    val shortcutLabel: String? = null,
 )
 
 @Serializable
@@ -73,9 +76,25 @@ data class InstalledAppInfo(
     val appLocale: String? = null,
     val badgeColor: BadgeColor = BadgeColor.INDIGO,
     val badgeChar: String = "2",
+    val shortcutLabel: String? = null,
 ) {
     val displayCloneName: String
         get() = customCloneLabel?.takeIf { it.isNotBlank() } ?: "$label (Clone)"
+
+    /** Label for the pinned shortcut; follows the clone name until the user sets an override. */
+    val shortcutDisplayLabel: String
+        get() = shortcutLabel?.takeIf { it.isNotBlank() } ?: displayCloneName
+
+    /**
+     * Returns the shortcut-label override to persist for [raw], or null when it is blank or equals
+     * one of the default names (the clone name or "<app> (Clone)"), so the shortcut keeps following them.
+     */
+    fun shortcutLabelOverride(raw: String?): String? {
+        val candidate = CloneLabelSanitizer.ellipsizedLabel(raw) ?: return null
+        val defaults = listOf(displayCloneName, "$label (Clone)")
+            .mapNotNull { CloneLabelSanitizer.ellipsizedLabel(it) }
+        return candidate.takeUnless { it in defaults }
+    }
 
     val cloneMeta: String = buildString {
         append(packageName)
