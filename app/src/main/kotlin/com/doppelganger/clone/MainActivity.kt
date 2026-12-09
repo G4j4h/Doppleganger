@@ -2,9 +2,11 @@ package com.doppelganger.clone
 
 import android.content.Intent
 import android.net.Uri
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -24,6 +26,8 @@ import com.doppelganger.clone.data.AndroidAppCatalogRepository
 import com.doppelganger.clone.data.ApkExporter
 import com.doppelganger.clone.data.AppIconCache
 import com.doppelganger.clone.data.FileCloneMetadataStore
+import com.doppelganger.clone.data.SharedPrefsThemePreferenceStore
+import com.doppelganger.clone.model.ThemeMode
 import com.doppelganger.clone.sandbox.AndroidSandboxController
 import com.doppelganger.clone.sandbox.IdentityResetStore
 import com.doppelganger.clone.shortcut.ShortcutHelper
@@ -31,12 +35,14 @@ import com.doppelganger.clone.ui.DoppelgangerScreen
 import com.doppelganger.clone.ui.DoppelgangerViewModel
 import com.doppelganger.clone.ui.UiEvent
 import com.doppelganger.clone.ui.theme.DoppelgangerTheme
+import com.doppelganger.clone.ui.theme.resolveDarkTheme
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
     private val metadataStore by lazy { FileCloneMetadataStore(filesDir) }
     private val resetStore by lazy { IdentityResetStore(noBackupFilesDir) }
+    private val themePreferenceStore by lazy { SharedPrefsThemePreferenceStore(applicationContext) }
     private val sandboxController by lazy { AndroidSandboxController(applicationContext) }
     private val catalogRepository by lazy {
         AndroidAppCatalogRepository(applicationContext, metadataStore, sandboxController)
@@ -45,7 +51,13 @@ class MainActivity : ComponentActivity() {
     private val iconCache by lazy { AppIconCache(applicationContext) }
 
     private val viewModel: DoppelgangerViewModel by viewModels {
-        DoppelgangerViewModel.factory(catalogRepository, metadataStore, sandboxController, resetStore)
+        DoppelgangerViewModel.factory(
+            catalogRepository,
+            metadataStore,
+            sandboxController,
+            resetStore,
+            themePreferenceStore,
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -111,7 +123,21 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            DoppelgangerTheme {
+            val darkTheme = resolveDarkTheme(state.themeMode)
+            LaunchedEffect(darkTheme) {
+                val barStyle = if (darkTheme) {
+                    SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+            }
+
+            DoppelgangerTheme(
+                themeMode = state.themeMode,
+                darkTheme = darkTheme,
+                dynamicColor = (state.themeMode == ThemeMode.SYSTEM),
+            ) {
                 DoppelgangerScreen(
                     state = state,
                     snackbarHostState = snackbarHostState,
@@ -119,6 +145,7 @@ class MainActivity : ComponentActivity() {
                     onSearchChange = viewModel::onSearchQueryChange,
                     onFilterChange = viewModel::onFilterChange,
                     onToggleSort = viewModel::onToggleSort,
+                    onThemeModeChange = viewModel::onThemeModeChange,
                     onRefresh = viewModel::refresh,
                     onStartProvisioning = {
                         val intent = sandboxController.createProvisioningIntent()

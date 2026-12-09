@@ -5,12 +5,14 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.doppelganger.clone.data.AppCatalogDataSource
 import com.doppelganger.clone.data.CloneMetadataRepository
+import com.doppelganger.clone.data.ThemePreferenceRepository
 import com.doppelganger.clone.model.AppFilter
 import com.doppelganger.clone.model.AppSort
 import com.doppelganger.clone.model.CloneMetadata
 import com.doppelganger.clone.model.InstalledAppInfo
 import com.doppelganger.clone.model.PrivacyPreset
 import com.doppelganger.clone.model.SandboxState
+import com.doppelganger.clone.model.ThemeMode
 import com.doppelganger.clone.sandbox.CloneSandboxManager
 import com.doppelganger.clone.sandbox.IdentityResetState
 import com.doppelganger.clone.sandbox.IdentityResetStep
@@ -45,6 +47,7 @@ data class DoppelgangerUiState(
     val identityResetState: IdentityResetState? = null,
     val profileAndroidId: String? = null,
     val hasWorkAdsSettings: Boolean = false,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
 )
 
 sealed interface UiEvent {
@@ -58,6 +61,7 @@ class DoppelgangerViewModel(
     private val metadataRepo: CloneMetadataRepository,
     private val sandboxManager: CloneSandboxManager,
     private val resetStore: IdentityResetStore? = null,
+    private val themeRepo: ThemePreferenceRepository? = null,
 ) : ViewModel() {
 
     private val isLoadingFlow = MutableStateFlow(true)
@@ -70,6 +74,7 @@ class DoppelgangerViewModel(
     private val errorFlow = MutableStateFlow<String?>(null)
     private val identityResetFlow = MutableStateFlow<IdentityResetState?>(resetStore?.load())
     private val profileIdentityFlow = MutableStateFlow<Pair<String?, Boolean>>(null to false)
+    private val themeModeFlow = MutableStateFlow(themeRepo?.loadThemeMode() ?: ThemeMode.SYSTEM)
 
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
@@ -84,8 +89,9 @@ class DoppelgangerViewModel(
             errorFlow,
             identityResetFlow,
             profileIdentityFlow,
-        ) { choices, error, resetState, profileIdentity ->
-            UiExtras(choices, error, resetState, profileIdentity.first, profileIdentity.second)
+            themeModeFlow,
+        ) { choices, error, resetState, profileIdentity, themeMode ->
+            UiExtras(choices, error, resetState, profileIdentity.first, profileIdentity.second, themeMode)
         }
     ) { isLoading, isBusy, sandbox, allApps, extras ->
         val (query, filter, sort) = extras.choices
@@ -139,11 +145,12 @@ class DoppelgangerViewModel(
             identityResetState = resetState,
             profileAndroidId = extras.profileAndroidId,
             hasWorkAdsSettings = extras.hasWorkAdsSettings,
+            themeMode = extras.themeMode,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = DoppelgangerUiState(),
+        initialValue = DoppelgangerUiState(themeMode = themeModeFlow.value),
     )
 
     init {
@@ -518,6 +525,11 @@ class DoppelgangerViewModel(
         }
     }
 
+    fun onThemeModeChange(mode: ThemeMode) {
+        themeModeFlow.value = mode
+        themeRepo?.saveThemeMode(mode)
+    }
+
     override fun onCleared() {
         sandboxManager.disconnect()
         super.onCleared()
@@ -529,6 +541,7 @@ class DoppelgangerViewModel(
         val resetState: IdentityResetState?,
         val profileAndroidId: String?,
         val hasWorkAdsSettings: Boolean,
+        val themeMode: ThemeMode,
     )
 
     companion object {
@@ -537,10 +550,17 @@ class DoppelgangerViewModel(
             metadataRepo: CloneMetadataRepository,
             sandboxManager: CloneSandboxManager,
             resetStore: IdentityResetStore? = null,
+            themeRepo: ThemePreferenceRepository? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return DoppelgangerViewModel(catalogDataSource, metadataRepo, sandboxManager, resetStore) as T
+                return DoppelgangerViewModel(
+                    catalogDataSource,
+                    metadataRepo,
+                    sandboxManager,
+                    resetStore,
+                    themeRepo,
+                ) as T
             }
         }
     }

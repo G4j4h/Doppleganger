@@ -1,9 +1,23 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.kotlin.serialization)
     jacoco
 }
+
+val localProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+fun releaseProp(name: String): String? =
+    (findProperty(name) as? String)
+        ?: localProps.getProperty(name)
+        ?: System.getenv(name)
 
 jacoco { toolVersion = "0.8.14" }
 
@@ -41,11 +55,68 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        create("release") {
+            val storePath = releaseProp("DOPPELGANGER_STORE_FILE")?.takeIf { it.isNotBlank() }
+            val storePass = releaseProp("DOPPELGANGER_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
+            val alias = releaseProp("DOPPELGANGER_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+            val keyPass = releaseProp("DOPPELGANGER_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+            val anyConfigured = listOf(storePath, storePass, alias, keyPass).any { it != null }
+            val allConfigured = listOf(storePath, storePass, alias, keyPass).all { it != null }
+            val keystoreFile = storePath?.let { file(it) }
+            val isReleaseTask = gradle.startParameter.taskNames.any {
+                it.contains("Release", ignoreCase = true)
+            }
+
+            when {
+                allConfigured && keystoreFile != null && keystoreFile.isFile -> {
+                    storeFile = keystoreFile
+                    storePassword = storePass
+                    keyAlias = alias
+                    keyPassword = keyPass
+                }
+                anyConfigured -> {
+                    val reason = when {
+                        storePath == null -> "DOPPELGANGER_STORE_FILE is not set"
+                        keystoreFile == null || !keystoreFile.isFile -> "keystore file not found at '$storePath'"
+                        else -> "one or more of DOPPELGANGER_STORE_PASSWORD / DOPPELGANGER_KEY_ALIAS / DOPPELGANGER_KEY_PASSWORD is missing"
+                    }
+                    if (isReleaseTask) {
+                        throw GradleException(
+                            "Release signing is partially misconfigured ($reason). Fix DOPPELGANGER_* signing properties or remove them all for a local debug-signed release build."
+                        )
+                    } else {
+                        logger.warn(
+                            "WARNING: Release signing is partially misconfigured ($reason); falling back to debug signing config."
+                        )
+                        val debug = getByName("debug")
+                        storeFile = debug.storeFile
+                        storePassword = debug.storePassword
+                        keyAlias = debug.keyAlias
+                        keyPassword = debug.keyPassword
+                    }
+                }
+                else -> {
+                    if (isReleaseTask) {
+                        logger.warn(
+                            "WARNING: DOPPELGANGER_* release signing properties are not configured; signing release build with debug keystore."
+                        )
+                    }
+                    val debug = getByName("debug")
+                    storeFile = debug.storeFile
+                    storePassword = debug.storePassword
+                    keyAlias = debug.keyAlias
+                    keyPassword = debug.keyPassword
+                }
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -98,6 +169,7 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.extended)
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)

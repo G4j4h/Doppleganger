@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -17,8 +18,10 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import com.doppelganger.clone.data.AppCatalogDataSource
 import com.doppelganger.clone.data.FileCloneMetadataStore
+import com.doppelganger.clone.data.ThemePreferenceRepository
 import com.doppelganger.clone.model.InstalledAppInfo
 import com.doppelganger.clone.model.SandboxState
+import com.doppelganger.clone.model.ThemeMode
 import com.doppelganger.clone.sandbox.CloneSandboxManager
 import com.doppelganger.clone.sandbox.SandboxPackageState
 import com.doppelganger.clone.ui.theme.DoppelgangerTheme
@@ -26,6 +29,7 @@ import java.nio.file.Files
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -244,6 +248,127 @@ class DoppelgangerScreenTest {
         composeRule.onNodeWithTag("confirm_reset_data_button")
             .performSemanticsAction(SemanticsActions.OnClick) { it() }
         composeRule.waitForIdle()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `switches between System, Dark, and Light theme modes from Sandbox Hub`() {
+        val fakeThemeRepo = object : ThemePreferenceRepository {
+            var saved: ThemeMode = ThemeMode.SYSTEM
+            override fun loadThemeMode(): ThemeMode = saved
+            override fun saveThemeMode(mode: ThemeMode) { saved = mode }
+        }
+        val themedVm = DoppelgangerViewModel(
+            catalogDataSource = fakeCatalog,
+            metadataRepo = FileCloneMetadataStore(tempDir, UnconfinedTestDispatcher()),
+            sandboxManager = fakeSandbox,
+            themeRepo = fakeThemeRepo,
+        )
+
+        composeRule.setContent {
+            val state by themedVm.uiState.collectAsState()
+            DoppelgangerTheme(themeMode = state.themeMode) {
+                DoppelgangerScreen(
+                    state = state,
+                    snackbarHostState = remember { SnackbarHostState() },
+                    iconCache = null,
+                    onSearchChange = themedVm::onSearchQueryChange,
+                    onFilterChange = themedVm::onFilterChange,
+                    onToggleSort = themedVm::onToggleSort,
+                    onThemeModeChange = themedVm::onThemeModeChange,
+                    onRefresh = themedVm::refresh,
+                    onStartProvisioning = {},
+                    onRequestCrossProfileConsent = {},
+                    onOpenSystemWorkSettings = {},
+                    onToggleQuietMode = {},
+                    onCloneApp = {},
+                    onLaunchClone = {},
+                    onSetCloneFrozen = { _, _ -> },
+                    onFreezeAllClones = {},
+                    onPinShortcut = {},
+                    onExportApk = {},
+                    onOpenAppInfo = {},
+                    onRenameClone = { _, _ -> },
+                    onRemoveClone = {},
+                    onDestroySandbox = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sandbox_settings_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("appearance_section").assertExists()
+
+        composeRule.onNodeWithTag("theme_mode_dark")
+            .performSemanticsAction(SemanticsActions.OnClick) { it() }
+        composeRule.waitForIdle()
+        assertEquals(ThemeMode.DARK, fakeThemeRepo.saved)
+        assertEquals(ThemeMode.DARK, themedVm.uiState.value.themeMode)
+
+        composeRule.onNodeWithTag("theme_mode_light")
+            .performSemanticsAction(SemanticsActions.OnClick) { it() }
+        composeRule.waitForIdle()
+        assertEquals(ThemeMode.LIGHT, fakeThemeRepo.saved)
+
+        composeRule.onNodeWithTag("theme_mode_system")
+            .performSemanticsAction(SemanticsActions.OnClick) { it() }
+        composeRule.waitForIdle()
+        assertEquals(ThemeMode.SYSTEM, fakeThemeRepo.saved)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `loads persisted theme mode immediately at startup before any interaction`() {
+        val fakeThemeRepo = object : ThemePreferenceRepository {
+            var saved: ThemeMode = ThemeMode.DARK
+            override fun loadThemeMode(): ThemeMode = saved
+            override fun saveThemeMode(mode: ThemeMode) { saved = mode }
+        }
+        val themedVm = DoppelgangerViewModel(
+            catalogDataSource = fakeCatalog,
+            metadataRepo = FileCloneMetadataStore(tempDir, UnconfinedTestDispatcher()),
+            sandboxManager = fakeSandbox,
+            themeRepo = fakeThemeRepo,
+        )
+
+        assertEquals(ThemeMode.DARK, themedVm.uiState.value.themeMode)
+
+        composeRule.setContent {
+            val state by themedVm.uiState.collectAsState()
+            DoppelgangerTheme(themeMode = state.themeMode) {
+                DoppelgangerScreen(
+                    state = state,
+                    snackbarHostState = remember { SnackbarHostState() },
+                    iconCache = null,
+                    onSearchChange = themedVm::onSearchQueryChange,
+                    onFilterChange = themedVm::onFilterChange,
+                    onToggleSort = themedVm::onToggleSort,
+                    onThemeModeChange = themedVm::onThemeModeChange,
+                    onRefresh = themedVm::refresh,
+                    onStartProvisioning = {},
+                    onRequestCrossProfileConsent = {},
+                    onOpenSystemWorkSettings = {},
+                    onToggleQuietMode = {},
+                    onCloneApp = {},
+                    onLaunchClone = {},
+                    onSetCloneFrozen = { _, _ -> },
+                    onFreezeAllClones = {},
+                    onPinShortcut = {},
+                    onExportApk = {},
+                    onOpenAppInfo = {},
+                    onRenameClone = { _, _ -> },
+                    onRemoveClone = {},
+                    onDestroySandbox = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        assertEquals(ThemeMode.DARK, themedVm.uiState.value.themeMode)
+
+        composeRule.onNodeWithTag("sandbox_settings_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("theme_mode_dark").assertIsSelected()
     }
 }
 
