@@ -117,6 +117,9 @@
         <receiver
             android:name=".sandbox.UninstallStatusReceiver"
             android:exported="false" />
+        <receiver
+            android:name=".shortcut.ShortcutPinnedReceiver"
+            android:exported="false" />
 
         <!-- System-protected broadcast receiver (MY_PACKAGE_REPLACED & BOOT_COMPLETED cannot be sent by apps) -->
         <receiver

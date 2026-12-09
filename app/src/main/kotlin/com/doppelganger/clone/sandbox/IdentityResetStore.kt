@@ -25,6 +25,10 @@ data class ResetCloneSnapshot(
     val isSystemApp: Boolean = false,
     val wasFrozen: Boolean = false,
     val privacyPreset: PrivacyPreset = PrivacyPreset.OFF,
+    val badgeColorKey: String? = null,
+    val badgeChar: String? = null,
+    val appLocale: String? = null,
+    val shortcutLabel: String? = null,
 )
 
 @Serializable
@@ -35,6 +39,8 @@ data class IdentityResetState(
     val waitingPackages: List<String> = emptyList(),
     val failedPackages: List<String> = emptyList(),
     val startedAtEpochMs: Long = System.currentTimeMillis(),
+    val crossProfileGuard: Int = 0,
+    val failedGuardBits: Int = 0,
 ) {
     val processedPackages: Set<String>
         get() = buildSet {

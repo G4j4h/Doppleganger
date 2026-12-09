@@ -37,7 +37,7 @@ class SystemCloneConsentTest {
                 onSearchChange = {}, onFilterChange = {}, onToggleSort = {}, onRefresh = {},
                 onStartProvisioning = {}, onRequestCrossProfileConsent = {}, onOpenSystemWorkSettings = {},
                 onToggleQuietMode = {}, onCloneApp = {}, onLaunchClone = {}, onSetCloneFrozen = { _, _ -> },
-                onFreezeAllClones = {}, onPinShortcut = {}, onExportApk = {}, onOpenAppInfo = {},
+                onFreezeAllClones = {}, onExportApk = {}, onOpenAppInfo = {},
                 onRenameClone = { _, _ -> }, onRemoveClone = { confirmed = true }, onDestroySandbox = {},
             )
         }

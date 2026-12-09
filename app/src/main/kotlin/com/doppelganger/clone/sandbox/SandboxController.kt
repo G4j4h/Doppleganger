@@ -55,6 +55,8 @@ interface CloneSandboxManager {
     suspend fun hasWorkAdsSettings(): Boolean = false
     suspend fun openWorkAdsSettings(): Boolean = false
     suspend fun getProfileAndroidId(): String? = null
+    suspend fun getCrossProfileGuard(): Int? = null
+    suspend fun setCrossProfileGuard(bit: Int, enabled: Boolean): Boolean = false
     suspend fun requestQuietMode(enabled: Boolean): Boolean
     suspend fun destroySandbox(): Boolean
     fun disconnect()
@@ -391,6 +393,14 @@ class AndroidSandboxController(
 
     override suspend fun getProfileAndroidId(): String? =
         callAgent { it.profileAndroidId }?.takeIf { it.isNotBlank() }
+
+    override suspend fun getCrossProfileGuard(): Int? =
+        callAgent { it.crossProfileGuard }?.takeIf { it >= 0 }
+
+    override suspend fun setCrossProfileGuard(bit: Int, enabled: Boolean): Boolean {
+        if (CrossProfileGuard.restrictionFor(bit) == null) return false
+        return withAgent(false) { it.setCrossProfileGuard(bit, enabled) }
+    }
 
     override suspend fun requestQuietMode(enabled: Boolean): Boolean = withContext(ioDispatcher) {
         val userManager = appContext.getSystemService(UserManager::class.java) ?: return@withContext false

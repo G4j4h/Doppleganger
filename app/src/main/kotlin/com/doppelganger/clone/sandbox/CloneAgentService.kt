@@ -18,6 +18,7 @@ import android.provider.Settings
 import android.util.Log
 import com.doppelganger.clone.model.PrivacyPreset
 import com.doppelganger.clone.security.PackageNameValidator
+import com.doppelganger.clone.util.FormatUtils
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -33,6 +34,8 @@ data class SandboxPackageState(
     val versionName: String,
     val isFrozen: Boolean,
     val isSystemApp: Boolean,
+    val apkBytes: Long = 0L,
+    val splitCount: Int = 0,
 )
 
 /**
@@ -75,6 +78,7 @@ class CloneAgentService : Service() {
 
                 val isSystem = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0
                 val label = runCatching { pm.getApplicationLabel(ai).toString() }.getOrDefault(pkg)
+                val (apkBytes, splitCount) = FormatUtils.calculateTotalApkBytes(ai)
                 result.add(
                     SandboxPackageState(
                         packageName = pkg,
@@ -82,6 +86,8 @@ class CloneAgentService : Service() {
                         versionName = pkgInfo.versionName ?: "",
                         isFrozen = isHidden,
                         isSystemApp = isSystem,
+                        apkBytes = apkBytes,
+                        splitCount = splitCount,
                     )
                 )
             }
@@ -381,6 +387,51 @@ class CloneAgentService : Service() {
             requireProfileOwnerDpm()
             return SandboxBridgeActivity.resolveAppLocaleIntent(packageManager, pkg) != null
         }
+
+        override fun getCrossProfileGuard(): Int {
+            enforceTrustedCrossProfileCaller()
+            val dpm = requireProfileOwnerDpm()
+            val admin = CloneAdminReceiver.getComponentName(this@CloneAgentService)
+            val dpmRestrictions = runCatching { dpm.getUserRestrictions(admin) }.getOrNull()
+            val userManager = getSystemService(UserManager::class.java)
+            if (dpmRestrictions == null && userManager == null) return -1
+            var mask = 0
+            for (bit in CrossProfileGuard.ALL_BITS) {
+                val restriction = CrossProfileGuard.restrictionFor(bit) ?: continue
+                if (isRestrictionActive(dpmRestrictions, userManager, restriction)) {
+                    mask = mask or bit
+                }
+            }
+            return mask
+        }
+
+        override fun setCrossProfileGuard(bit: Int, enabled: Boolean): Boolean {
+            enforceTrustedCrossProfileCaller()
+            val dpm = requireProfileOwnerDpm()
+            val restriction = CrossProfileGuard.restrictionFor(bit) ?: return false
+            val admin = CloneAdminReceiver.getComponentName(this@CloneAgentService)
+            val userManager = getSystemService(UserManager::class.java)
+            return runCatching {
+                if (enabled) {
+                    dpm.addUserRestriction(admin, restriction)
+                } else {
+                    dpm.clearUserRestriction(admin, restriction)
+                }
+                val dpmRestrictions = runCatching { dpm.getUserRestrictions(admin) }.getOrNull()
+                isRestrictionActive(dpmRestrictions, userManager, restriction) == enabled
+            }.onFailure {
+                Log.e(TAG, "Failed to set cross-profile guard bit=$bit enabled=$enabled", it)
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun isRestrictionActive(
+        dpmRestrictions: android.os.Bundle?,
+        userManager: UserManager?,
+        restriction: String,
+    ): Boolean {
+        if (dpmRestrictions?.getBoolean(restriction, false) == true) return true
+        return runCatching { userManager?.hasUserRestriction(restriction) == true }.getOrDefault(false)
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -407,7 +458,7 @@ class CloneAgentService : Service() {
 
     companion object {
         private const val TAG = "CloneAgentService"
-        const val PROTOCOL_VERSION = 2
+        const val PROTOCOL_VERSION = 3
         const val PERMISSION_CROSS_PROFILE_IPC =
             "com.doppelganger.clone.permission.CROSS_PROFILE_IPC"
         val IGNORED_INFRA_PACKAGES = setOf(

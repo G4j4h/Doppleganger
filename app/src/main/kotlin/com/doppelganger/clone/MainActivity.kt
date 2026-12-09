@@ -12,10 +12,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.Lifecycle
@@ -31,11 +34,18 @@ import com.doppelganger.clone.model.ThemeMode
 import com.doppelganger.clone.sandbox.AndroidSandboxController
 import com.doppelganger.clone.sandbox.IdentityResetStore
 import com.doppelganger.clone.shortcut.ShortcutHelper
+import com.doppelganger.clone.shortcut.ShortcutHelperSync
+import com.doppelganger.clone.shortcut.ShortcutPinnedReceiver
 import com.doppelganger.clone.ui.DoppelgangerScreen
 import com.doppelganger.clone.ui.DoppelgangerViewModel
 import com.doppelganger.clone.ui.UiEvent
 import com.doppelganger.clone.ui.theme.DoppelgangerTheme
 import com.doppelganger.clone.ui.theme.resolveDarkTheme
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -49,6 +59,8 @@ class MainActivity : ComponentActivity() {
     }
     private val apkExporter by lazy { ApkExporter(applicationContext) }
     private val iconCache by lazy { AppIconCache(applicationContext) }
+    private val shortcutSync by lazy { ShortcutHelperSync(applicationContext) }
+    private val hasWindowFocusFlow = MutableStateFlow(true)
 
     private val viewModel: DoppelgangerViewModel by viewModels {
         DoppelgangerViewModel.factory(
@@ -57,7 +69,13 @@ class MainActivity : ComponentActivity() {
             sandboxController,
             resetStore,
             themePreferenceStore,
+            shortcutSync,
         )
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        hasWindowFocusFlow.value = hasFocus
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -94,14 +112,42 @@ class MainActivity : ComponentActivity() {
                 viewModel.refresh()
             }
 
+            val pendingPinPkg = remember { mutableStateOf<String?>(null) }
+            val pinHintJob = remember { mutableStateOf<Job?>(null) }
+            val isResumedFlow = remember {
+                MutableStateFlow(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+            }
+
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
-                    if (event == Lifecycle.Event.ON_RESUME) {
-                        viewModel.refresh()
+                    when (event) {
+                        Lifecycle.Event.ON_RESUME -> {
+                            isResumedFlow.value = true
+                            viewModel.refresh()
+                        }
+                        Lifecycle.Event.ON_PAUSE -> {
+                            isResumedFlow.value = false
+                        }
+                        else -> Unit
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)
-                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                onDispose {
+                    pinHintJob.value?.cancel()
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                ShortcutPinnedReceiver.pinnedPackages.collect { pinnedPkg ->
+                    if (pendingPinPkg.value == pinnedPkg) {
+                        pendingPinPkg.value = null
+                        pinHintJob.value?.cancel()
+                        pinHintJob.value = null
+                    }
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar("Pinned to home screen")
+                }
             }
 
             LaunchedEffect(viewModel) {
@@ -109,6 +155,83 @@ class MainActivity : ComponentActivity() {
                     when (event) {
                         is UiEvent.ShowMessage -> snackbarHostState.showSnackbar(event.message)
                         is UiEvent.OpenPersonalAppInfo -> openPersonalAppInfo(event.packageName)
+                        is UiEvent.RequestPinShortcut -> {
+                            val styledApp = event.app
+                            scope.launch {
+                                pinHintJob.value?.cancel()
+                                pinHintJob.value = null
+                                pendingPinPkg.value = styledApp.packageName
+                                val callback = ShortcutHelper.createPinnedCallback(
+                                    this@MainActivity,
+                                    styledApp.packageName,
+                                )
+                                when (
+                                    ShortcutHelper.requestPinCloneShortcut(
+                                        this@MainActivity,
+                                        styledApp,
+                                        callback = callback,
+                                    )
+                                ) {
+                                    ShortcutHelper.PinResult.UPDATED_EXISTING -> {
+                                        pendingPinPkg.value = null
+                                        snackbarHostState.showSnackbar(
+                                            "Updated home screen shortcut for ${styledApp.displayCloneName}"
+                                        )
+                                    }
+                                    ShortcutHelper.PinResult.UPDATE_FAILED -> {
+                                        pendingPinPkg.value = null
+                                        snackbarHostState.showSnackbar(
+                                            message = "Could not update shortcut. Remove it from your home screen and pin again.",
+                                            duration = SnackbarDuration.Long,
+                                        )
+                                    }
+                                    ShortcutHelper.PinResult.UNSUPPORTED -> {
+                                        pendingPinPkg.value = null
+                                        snackbarHostState.showSnackbar(
+                                            "Launcher does not support pinned shortcuts."
+                                        )
+                                    }
+                                    ShortcutHelper.PinResult.REQUESTED -> {
+                                        val expectedPkg = styledApp.packageName
+                                        val isForeground = combine(isResumedFlow, hasWindowFocusFlow) { resumed, focused ->
+                                            resumed && focused
+                                        }
+                                        pinHintJob.value = scope.launch {
+                                            // Wait for 5 continuous seconds while MainActivity is resumed and focused
+                                            // so the fallback hint never fires while the OS pin sheet is open.
+                                            var elapsedActiveMs = 0L
+                                            val tickMs = 250L
+                                            val thresholdMs = 5_000L
+                                            while (elapsedActiveMs < thresholdMs && pendingPinPkg.value == expectedPkg) {
+                                                val active = isResumedFlow.value && hasWindowFocusFlow.value
+                                                if (!active) {
+                                                    isForeground.first { it }
+                                                    elapsedActiveMs = 0L
+                                                } else {
+                                                    delay(tickMs)
+                                                    if (isResumedFlow.value && hasWindowFocusFlow.value) {
+                                                        elapsedActiveMs += tickMs
+                                                    } else {
+                                                        elapsedActiveMs = 0L
+                                                    }
+                                                }
+                                            }
+                                            if (pendingPinPkg.value == expectedPkg) {
+                                                pendingPinPkg.value = null
+                                                val result = snackbarHostState.showSnackbar(
+                                                    message = "If nothing appeared, allow 'Home screen shortcuts' for Doppelganger",
+                                                    actionLabel = "App Info",
+                                                    duration = SnackbarDuration.Long,
+                                                )
+                                                if (result == SnackbarResult.ActionPerformed) {
+                                                    openPersonalAppInfo(packageName)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         UiEvent.LaunchProvisioning -> {
                             val intent = sandboxController.createProvisioningIntent()
                             if (intent != null) {
@@ -176,16 +299,7 @@ class MainActivity : ComponentActivity() {
                     onLaunchClone = viewModel::launchClone,
                     onSetCloneFrozen = viewModel::setCloneFrozen,
                     onFreezeAllClones = viewModel::freezeAllClones,
-                    onPinShortcut = { app ->
-                        scope.launch {
-                            val pinned = ShortcutHelper.requestPinCloneShortcut(this@MainActivity, app)
-                            if (pinned) {
-                                snackbarHostState.showSnackbar("Requested shortcut for ${app.displayCloneName}")
-                            } else {
-                                snackbarHostState.showSnackbar("Launcher does not support pinned shortcuts.")
-                            }
-                        }
-                    },
+                    onConfirmPinShortcut = viewModel::saveAndPinShortcut,
                     onExportApk = { app ->
                         scope.launch {
                             snackbarHostState.showSnackbar("Exporting ${app.label}…")
@@ -205,6 +319,8 @@ class MainActivity : ComponentActivity() {
                     onOpenAppInfo = viewModel::openAppDetails,
                     onOpenAppLocaleSettings = viewModel::openAppLocaleSettings,
                     onOpenAdsSettings = viewModel::openAdsSettings,
+                    onRefreshCrossProfileGuard = viewModel::refreshCrossProfileGuard,
+                    onSetCrossProfileGuard = viewModel::setCrossProfileGuard,
                     onRenameClone = viewModel::renameClone,
                     onRemoveClone = viewModel::removeClone,
                     onClearCloneData = viewModel::clearCloneData,

@@ -1,16 +1,22 @@
 package com.doppelganger.clone.ui
 
+import android.annotation.SuppressLint
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
+import android.os.PersistableBundle
 import java.text.DateFormat
 import java.util.Date
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +32,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -39,6 +46,7 @@ import androidx.compose.material.icons.rounded.AddModerator
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BrightnessAuto
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -94,6 +102,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -101,6 +110,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -113,25 +123,38 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.doppelganger.clone.data.AppIconCache
 import com.doppelganger.clone.model.AppFilter
 import com.doppelganger.clone.model.AppSort
+import com.doppelganger.clone.model.BadgeColor
 import com.doppelganger.clone.model.InstalledAppInfo
 import com.doppelganger.clone.model.PrivacyPreset
 import com.doppelganger.clone.model.SandboxState
 import com.doppelganger.clone.model.ThemeMode
+import com.doppelganger.clone.sandbox.CrossProfileGuard
 import com.doppelganger.clone.sandbox.IdentityResetState
 import com.doppelganger.clone.sandbox.IdentityResetStep
+import com.doppelganger.clone.security.CloneLabelSanitizer
+import com.doppelganger.clone.shortcut.ShortcutHelper
 import com.doppelganger.clone.util.FormatUtils
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val CardShape = RoundedCornerShape(16.dp)
 private val RowShape = RoundedCornerShape(14.dp)
@@ -161,11 +184,13 @@ fun DoppelgangerScreen(
     onLaunchClone: (InstalledAppInfo) -> Unit,
     onSetCloneFrozen: (InstalledAppInfo, Boolean) -> Unit,
     onFreezeAllClones: () -> Unit,
-    onPinShortcut: (InstalledAppInfo) -> Unit,
+    onConfirmPinShortcut: (InstalledAppInfo, String?, BadgeColor, String) -> Unit = { _, _, _, _ -> },
     onExportApk: (InstalledAppInfo) -> Unit,
     onOpenAppInfo: (InstalledAppInfo) -> Unit,
     onOpenAppLocaleSettings: (InstalledAppInfo) -> Unit = {},
     onOpenAdsSettings: () -> Unit = {},
+    onRefreshCrossProfileGuard: () -> Unit = {},
+    onSetCrossProfileGuard: (Int, Boolean) -> Unit = { _, _ -> },
     onRenameClone: (InstalledAppInfo, String) -> Unit,
     onRemoveClone: (InstalledAppInfo) -> Unit,
     onClearCloneData: (InstalledAppInfo) -> Unit = {},
@@ -181,6 +206,7 @@ fun DoppelgangerScreen(
     val scope = rememberCoroutineScope()
 
     var selectedSheetApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
+    var customizeShortcutDialogApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
     var renameDialogApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
     var deleteDialogApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
     var resetDataDialogApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
@@ -190,10 +216,15 @@ fun DoppelgangerScreen(
     var showResetIdentityConfirm by rememberSaveable { mutableStateOf(false) }
     var showDestroySandboxConfirm by rememberSaveable { mutableStateOf(false) }
 
-    fun copyToClipboard(label: String, text: String) {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+    fun copyToClipboard(label: String, text: String, sensitive: Boolean = false) {
+        copyTextToClipboard(context, label, text, sensitive)
         scope.launch { snackbarHostState.showSnackbar("Copied $label to clipboard") }
+    }
+
+    LaunchedEffect(showSandboxHubSheet) {
+        if (showSandboxHubSheet) {
+            onRefreshCrossProfileGuard()
+        }
     }
 
     Scaffold(
@@ -554,7 +585,7 @@ fun DoppelgangerScreen(
                 },
                 onPinShortcut = {
                     selectedSheetApp = null
-                    onPinShortcut(app)
+                    customizeShortcutDialogApp = app
                 },
                 onCloneNow = {
                     selectedSheetApp = null
@@ -606,6 +637,7 @@ fun DoppelgangerScreen(
                 state = state,
                 onThemeModeChange = onThemeModeChange,
                 onCopyText = ::copyToClipboard,
+                onSetCrossProfileGuard = onSetCrossProfileGuard,
                 onOpenIdentityInspector = {
                     showSandboxHubSheet = false
                     showIdentityInspector = true
@@ -629,6 +661,19 @@ fun DoppelgangerScreen(
                 onDismiss = { showSandboxHubSheet = false },
             )
         }
+    }
+
+    customizeShortcutDialogApp?.let { app ->
+        CustomizeShortcutDialog(
+            app = app,
+            iconCache = iconCache,
+            isBusy = state.isBusy,
+            onDismiss = { customizeShortcutDialogApp = null },
+            onConfirm = { label, color, badgeChar ->
+                customizeShortcutDialogApp = null
+                onConfirmPinShortcut(app, label, color, badgeChar)
+            },
+        )
     }
 
     renameDialogApp?.let { app ->
@@ -1062,7 +1107,14 @@ private fun CloneAppCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                AppIconView(packageName = app.packageName, label = app.label, iconCache = iconCache, badged = true)
+                AppIconView(
+                    packageName = app.packageName,
+                    label = app.label,
+                    iconCache = iconCache,
+                    badged = true,
+                    badgeColor = app.badgeColor,
+                    badgeChar = app.badgeChar,
+                )
                 Spacer(Modifier.width(12.dp))
                 Column(
                     modifier = Modifier.weight(1f),
@@ -1239,6 +1291,8 @@ private fun AppIconView(
     label: String,
     iconCache: AppIconCache?,
     badged: Boolean,
+    badgeColor: BadgeColor = BadgeColor.INDIGO,
+    badgeChar: String = "2",
 ) {
     val cached = iconCache?.getCached(packageName)
     val currentBitmap = cached ?: produceState<ImageBitmap?>(
@@ -1283,13 +1337,13 @@ private fun AppIconView(
                     .align(Alignment.BottomEnd)
                     .size(18.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary),
+                    .background(Color(badgeColor.argb)),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "2",
+                    text = badgeChar,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onPrimary,
+                    color = Color.White,
                     fontWeight = FontWeight.Bold,
                 )
             }
@@ -1339,6 +1393,8 @@ private fun AppActionsBottomSheet(
                 label = app.label,
                 iconCache = iconCache,
                 badged = app.isClonedInSandbox,
+                badgeColor = app.badgeColor,
+                badgeChar = app.badgeChar,
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
@@ -1465,7 +1521,11 @@ private fun AppActionsBottomSheet(
         ActionRow(
             icon = Icons.Rounded.Info,
             title = if (app.isClonedInSandbox) "Clone App Info" else "System App Info",
-            subtitle = "Inspect permissions, storage, and system details",
+            subtitle = if (app.isClonedInSandbox) {
+                "Storage, clear cache, force stop"
+            } else {
+                "Inspect permissions, storage, and system details"
+            },
             colors = sheetItemColors,
             onClick = onOpenAppInfo,
         )
@@ -1582,7 +1642,8 @@ private fun ActionRow(
 private fun SandboxIdentityHubSheet(
     state: DoppelgangerUiState,
     onThemeModeChange: (ThemeMode) -> Unit,
-    onCopyText: (String, String) -> Unit,
+    onCopyText: (String, String, Boolean) -> Unit,
+    onSetCrossProfileGuard: (Int, Boolean) -> Unit,
     onOpenIdentityInspector: () -> Unit,
     onOpenAdsSettings: () -> Unit,
     onOpenSystemDualApps: () -> Unit,
@@ -1788,8 +1849,10 @@ private fun SandboxIdentityHubSheet(
                         )
                         if (!state.profileAndroidId.isNullOrBlank()) {
                             IconButton(
-                                onClick = { onCopyText("ANDROID_ID", state.profileAndroidId) },
-                                modifier = Modifier.size(32.dp),
+                                onClick = { onCopyText("ANDROID_ID", state.profileAndroidId, true) },
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .testTag("copy_android_id_button"),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.ContentCopy,
@@ -1823,6 +1886,82 @@ private fun SandboxIdentityHubSheet(
                             Text("Ads ID")
                         }
                     }
+                }
+            }
+        }
+
+        // Cross-Profile Guard Card
+        SectionHeader(title = "CROSS-PROFILE GUARD")
+        val guardMask = state.crossProfileGuard
+        // Not gated on isBusy: the VM queues toggles while another operation runs, so no tap is lost.
+        val canEditGuard = guardMask != null &&
+            sandboxState is SandboxState.Provisioned &&
+            sandboxState.isConnected &&
+            !sandboxState.isQuietModeEnabled
+        Card(
+            shape = CardShape,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.testTag("cross_profile_guard_section"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Block Work → Personal clipboard",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "Requests Android to stop clones' copied text from reaching Personal apps.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = ((guardMask ?: 0) and CrossProfileGuard.BLOCK_WORK_TO_PERSONAL_CLIPBOARD) != 0,
+                        onCheckedChange = { enabled ->
+                            onSetCrossProfileGuard(CrossProfileGuard.BLOCK_WORK_TO_PERSONAL_CLIPBOARD, enabled)
+                        },
+                        enabled = canEditGuard,
+                        modifier = Modifier.testTag("guard_block_work_to_personal_clipboard"),
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Block Personal → Work data",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "Requests Android to block sharing, file picking and copied text from Personal into clones. Some device makers handle this differently.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = ((guardMask ?: 0) and CrossProfileGuard.BLOCK_PERSONAL_TO_WORK_DATA) != 0,
+                        onCheckedChange = { enabled ->
+                            onSetCrossProfileGuard(CrossProfileGuard.BLOCK_PERSONAL_TO_WORK_DATA, enabled)
+                        },
+                        enabled = canEditGuard,
+                        modifier = Modifier.testTag("guard_block_personal_to_work_data"),
+                    )
                 }
             }
         }
@@ -1877,8 +2016,10 @@ private fun SandboxIdentityHubSheet(
                             modifier = Modifier.weight(1f),
                         )
                         IconButton(
-                            onClick = { onCopyText("ADB command", QUIET_MODE_ADB_CMD) },
-                            modifier = Modifier.size(32.dp),
+                            onClick = { onCopyText("ADB command", QUIET_MODE_ADB_CMD, false) },
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("copy_adb_command_button"),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.ContentCopy,
@@ -2156,6 +2297,15 @@ private fun IdentityResetBannerCard(
                         },
                         style = MaterialTheme.typography.bodyMedium,
                     )
+                    if (resetState.failedGuardBits != 0) {
+                        val failedCount = Integer.bitCount(resetState.failedGuardBits)
+                        Text(
+                            text = "Cross-Profile Guard: $failedCount setting${if (failedCount == 1) "" else "s"} could not be restored. Review them in Sandbox & Identity.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("identity_reset_failed_guard_note"),
+                        )
+                    }
                     Button(onClick = onDismissSummary) { Text("Done") }
                 }
             }
@@ -2242,4 +2392,220 @@ private fun PrivacyPresetDialog(
             }
         },
     )
+}
+
+@Composable
+private fun CustomizeShortcutDialog(
+    app: InstalledAppInfo,
+    iconCache: AppIconCache?,
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (label: String?, color: BadgeColor, badgeChar: String) -> Unit,
+) {
+    var labelText by remember(app.packageName) { mutableStateOf(app.shortcutDisplayLabel) }
+    var selectedColor by remember(app.packageName) { mutableStateOf(app.badgeColor) }
+    var badgeCharText by remember(app.packageName) { mutableStateOf(app.badgeChar) }
+
+    val cachedIcon = iconCache?.getCached(app.packageName)
+    val loadedIcon = cachedIcon ?: produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = app.packageName,
+        key2 = iconCache,
+    ) {
+        if (iconCache != null) {
+            value = iconCache.loadIcon(app.packageName)
+        }
+    }.value
+
+    var previewBitmap by remember(app.packageName) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(
+        app.packageName,
+        app.label,
+        loadedIcon,
+        selectedColor,
+        badgeCharText,
+    ) {
+        val sourceBitmap = loadedIcon?.asAndroidBitmap()
+        val rendered = withContext(Dispatchers.Default) {
+            val full = ShortcutHelper.renderShortcutBitmap(
+                source = sourceBitmap,
+                label = app.label,
+                color = selectedColor,
+                char = badgeCharText,
+            )
+            val viewport = ShortcutHelper.cropAdaptiveViewport(full)
+            full.recycle()
+            viewport
+        }
+        previewBitmap = rendered.asImageBitmap()
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier
+            .padding(horizontal = 24.dp)
+            .widthIn(min = 280.dp, max = 560.dp),
+        title = { Text("Customize Shortcut") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.size(72.dp),
+                    ) {
+                        val preview = previewBitmap
+                        if (preview != null) {
+                            Image(
+                                bitmap = preview,
+                                contentDescription = "Shortcut icon preview",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("shortcut_preview_image"),
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLow),
+                            )
+                        }
+                    }
+                    Text(
+                        text = CloneLabelSanitizer.ellipsizedLabel(labelText) ?: app.shortcutDisplayLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("shortcut_preview_label"),
+                    )
+                }
+
+                OutlinedTextField(
+                    value = labelText,
+                    onValueChange = { labelText = it },
+                    singleLine = true,
+                    label = { Text("Shortcut label") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("shortcut_label_input"),
+                )
+
+                Text(
+                    text = "Badge color",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    BadgeColor.entries.forEach { color ->
+                        val isSelected = selectedColor == color
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(Color(color.argb))
+                                .then(
+                                    if (isSelected) {
+                                        Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .selectable(
+                                    selected = isSelected,
+                                    onClick = { selectedColor = color },
+                                    role = Role.RadioButton,
+                                )
+                                .semantics {
+                                    contentDescription = color.key
+                                }
+                                .testTag("badge_color_${color.key}"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = badgeCharText,
+                    onValueChange = { input ->
+                        val filtered = input.trim().uppercase(Locale.ROOT)
+                            .filter { it in 'A'..'Z' || it in '0'..'9' }
+                        badgeCharText = when {
+                            filtered.isEmpty() -> ""
+                            filtered.length == 1 -> filtered
+                            badgeCharText.length == 1 && filtered.startsWith(badgeCharText) -> filtered.takeLast(1)
+                            badgeCharText.length == 1 && filtered.endsWith(badgeCharText) -> filtered.take(1)
+                            else -> filtered.takeLast(1)
+                        }
+                    },
+                    singleLine = true,
+                    label = { Text("Badge character (A–Z or 0–9)") },
+                    placeholder = { Text("2") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("badge_char_input"),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val sanitizedLabel = app.shortcutLabelOverride(labelText)
+                    val sanitizedChar = CloneLabelSanitizer.badgeChar(badgeCharText) ?: "2"
+                    onConfirm(sanitizedLabel, selectedColor, sanitizedChar)
+                },
+                enabled = !isBusy,
+                modifier = Modifier.testTag("confirm_pin_shortcut_button"),
+            ) {
+                Text("Pin to Home Screen")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@SuppressLint("InlinedApi")
+private fun copyTextToClipboard(
+    context: Context,
+    label: String,
+    text: String,
+    sensitive: Boolean,
+) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    val clip = ClipData.newPlainText(label, text).apply {
+        if (sensitive) {
+            description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+    }
+    cm?.setPrimaryClip(clip)
 }
